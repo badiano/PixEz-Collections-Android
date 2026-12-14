@@ -1,0 +1,1374 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:math';
+import 'dart:typed_data';
+
+import 'package:easy_refresh/easy_refresh.dart';
+import 'package:flutter/foundation.dart' show listEquals;
+import 'package:flutter/services.dart' show FilteringTextInputFormatter;
+import 'package:pixez/page/search/tag_controls.dart';
+import 'package:pixez/page/search/tag_query.dart';
+import 'package:material_ui/material_ui.dart';
+import 'package:pixez/component/illust_card.dart';
+import 'package:pixez/component/pixez_default_header.dart';
+import 'package:pixez/exts.dart';
+import 'package:pixez/lighting/lighting_store.dart';
+import 'package:pixez/main.dart';
+import 'package:pixez/models/illust.dart';
+import 'package:pixez/network/api_client.dart';
+import 'package:pixez/page/picture/illust_store.dart';
+import 'package:pixez/page/user/users_page.dart';
+import 'package:pixez/saf_plugin.dart';
+import 'package:waterfall_flow/waterfall_flow.dart';
+
+import 'bookmark_indexer.dart';
+import 'bookmark_library_store.dart';
+
+enum _LibraryAction { export, restore, rescan }
+
+enum _FolderAction { open, create, reorder }
+
+class BookmarkLibraryPage extends StatefulWidget {
+  const BookmarkLibraryPage({
+    super.key,
+    required this.accountId,
+    required this.visibility,
+  }) : _searchOnly = false,
+       _searchFolder = null,
+       _searchAuthor = null;
+
+  const BookmarkLibraryPage._search({
+    required this.accountId,
+    required this.visibility,
+    required BookmarkFolder? folder,
+    BookmarkAuthor? author,
+  }) : _searchOnly = true,
+       _searchFolder = folder,
+       _searchAuthor = author;
+
+  final int accountId;
+  final BookmarkVisibility visibility;
+  final bool _searchOnly;
+  final BookmarkFolder? _searchFolder;
+  final BookmarkAuthor? _searchAuthor;
+
+  @override
+  State<BookmarkLibraryPage> createState() => _BookmarkLibraryPageState();
+}
+
+class _BookmarkLibraryPageState extends State<BookmarkLibraryPage> {
+  static const _pageSize = 40;
+  late final _library = BookmarkLibraryStore(widget.accountId);
+  late final _indexer = BookmarkIndexer(_library);
+  late final _lighting = LightingStore(
+    ApiForceSource(
+      futureGet: (_) => throw StateError('Library pages are loaded locally.'),
+    ),
+  );
+  late Future<List<IllustStore>> _visibleArtworks;
+  List<int> _visibleIds = [];
+  List<int> _orderedIds = [];
+  List<int> _ids = [];
+  int _start = 0;
+  int _indexed = 0;
+  bool _indexing = false;
+  bool _pauseRequested = false;
+  bool _syncing = false;
+  bool _complete = false;
+  bool _refreshPending = false;
+  bool _shuffled = false;
+  ({int first, int last})? _shuffleRange;
+  String? _message;
+  String? _folder;
+  String? _folderName;
+  bool _selecting = false;
+  int _orderRequest = 0;
+  final _selection = <int>{};
+  final _scanCount = ValueNotifier<int?>(null);
+  late final _searchInput = TextEditingController();
+  Timer? _searchTimer;
+  bool _searching = false;
+  bool _searchAll = false;
+  BookmarkSearchMode _searchMode = BookmarkSearchMode.artworks;
+  List<BookmarkAuthor> _authors = [];
+  List<String> _tagSuggestions = [];
+  TagMode _tagMode = TagMode.all;
+
+  String get _searchQuery {
+    final input = _searchInput.text.trim();
+    if (_searchingAuthors || input.contains('://')) return input;
+    return TagQuery.parse(input, mode: _tagMode).display;
+  }
+
+  List<String> _history = [];
+  int _historyRequest = 0;
+
+  String? get _searchScope => _searchAll ? null : _folder;
+  bool get _searchingAuthors => _searchMode == BookmarkSearchMode.authors;
+
+  @override
+  void initState() {
+    super.initState();
+    _visibleArtworks = Future.value([]);
+    if (widget._searchOnly) {
+      _folder = widget._searchFolder?.id;
+      _folderName = widget._searchFolder?.name;
+      if (widget._searchAuthor == null) {
+        unawaited(_loadSearchHistory());
+      } else {
+        unawaited(_runSearch());
+      }
+    } else {
+      unawaited(_initialize());
+    }
+  }
+
+  @override
+  void dispose() {
+    _indexer.stop();
+    _searchTimer?.cancel();
+    if (widget._searchOnly) _searchInput.dispose();
+    _scanCount.dispose();
+    _lighting.dispose();
+    super.dispose();
+  }
+
+  Future<void> _initialize() async {
+    try {
+      await _loadOrder();
+      if (mounted) await _syncLatest();
+    } catch (_) {
+      if (mounted) setState(() => _message = '读取本地收藏失败。');
+    }
+  }
+
+  Future<void> _loadOrder({
+    bool? shuffle,
+    bool keepPosition = false,
+    bool forcePage = false,
+  }) async {
+    if (widget._searchOnly) {
+      await _runSearch();
+      return;
+    }
+    final request = ++_orderRequest;
+    final folder = _folder;
+    final ids = folder == null
+        ? await _library.artworkIds(widget.visibility)
+        : await _library.folderArtworkIds(folder);
+    final cursor = await _library.cursor(widget.visibility);
+    final refreshCursor = await _library.cursor(
+      widget.visibility,
+      refresh: true,
+    );
+    final indexed = folder == null
+        ? ids.length
+        : await _library.indexedCount(widget.visibility);
+    if (!mounted || request != _orderRequest) return;
+    final shuffled = shuffle ?? _shuffled;
+    final range = shuffled ? _shuffleRange : null;
+    final currentId = keepPosition && _start < _ids.length
+        ? _ids[_start]
+        : null;
+    final List<int> order;
+    if (range != null) {
+      final available = ids.toSet();
+      order = _ids.where(available.contains).toList();
+    } else if (shuffled && _shuffled && keepPosition) {
+      final remaining = ids.toSet();
+      final retained = _ids.where(remaining.remove).toList();
+      order = [...retained, ...(remaining.toList()..shuffle())];
+    } else {
+      order = shuffled ? (ids.toList()..shuffle()) : ids;
+    }
+    setState(() {
+      _indexed = indexed;
+      _complete = cursor.complete;
+      _refreshPending = refreshCursor.nextUrl != null;
+      _shuffled = shuffled;
+      _shuffleRange = range;
+      _orderedIds = ids;
+      _ids = order;
+      _showPage(
+        currentId == null ? 0 : max(0, order.indexOf(currentId)),
+        force: forcePage,
+      );
+    });
+  }
+
+  void _openSearch({BookmarkAuthor? author}) {
+    final folder = author == null ? _folder : _searchScope;
+    final name = _folderName;
+    Navigator.of(context).push<void>(
+      MaterialPageRoute(
+        builder: (_) => BookmarkLibraryPage._search(
+          accountId: widget.accountId,
+          visibility: widget.visibility,
+          folder: folder == null || name == null
+              ? null
+              : (id: folder, name: name),
+          author: author,
+        ),
+      ),
+    );
+  }
+
+  void _scheduleSearch(String input, {bool submit = false}) {
+    _searchTimer?.cancel();
+    _orderRequest++;
+    setState(() {
+      _searching = input.trim().isNotEmpty;
+      _message = null;
+      _authors = [];
+      _tagSuggestions = [];
+      _shuffled = false;
+      _orderedIds = [];
+      _ids = [];
+      _showPage(0);
+    });
+    if (input.trim().isEmpty) return;
+    if (submit) {
+      unawaited(_runSearch(remember: true));
+    } else {
+      _searchTimer = Timer(const Duration(milliseconds: 280), () {
+        unawaited(_runSearch(suggestTags: true));
+      });
+    }
+  }
+
+  Future<void> _runSearch({
+    bool remember = false,
+    bool suggestTags = false,
+  }) async {
+    _searchTimer?.cancel();
+    final query = _searchQuery;
+    final author = widget._searchAuthor;
+    if (author == null && query.isEmpty) return;
+    if (remember) unawaited(_rememberSearch());
+    final request = ++_orderRequest;
+    final folder = _searchScope;
+    setState(() {
+      _searching = true;
+      _tagSuggestions = [];
+    });
+    try {
+      if (_searchingAuthors) {
+        final authors = await _library.searchAuthors(query, folderId: folder);
+        if (!mounted || request != _orderRequest) return;
+        setState(() {
+          _message = null;
+          _authors = authors;
+        });
+        return;
+      }
+      final ids = author == null
+          ? await _library.searchArtworkIds(query, folderId: folder)
+          : await _library.authorArtworkIds(author.id, folderId: folder);
+      if (!mounted || request != _orderRequest) return;
+      setState(() {
+        _message = null;
+        if (_shuffled && listEquals(_orderedIds, ids)) return;
+        _orderedIds = ids;
+        _ids = _shuffled ? (ids.toList()..shuffle()) : ids;
+        _showPage(0);
+      });
+      if (suggestTags && author == null) {
+        final tags = await _library.suggestTags(query, folderId: folder);
+        if (!mounted || request != _orderRequest) return;
+        if (!_shuffled) setState(() => _tagSuggestions = tags);
+      }
+    } catch (_) {
+      if (mounted && request == _orderRequest)
+        setState(() => _message = '搜索失败，请重试。');
+    } finally {
+      if (mounted && request == _orderRequest)
+        setState(() => _searching = false);
+    }
+  }
+
+  void _searchFromSuggestion(String query) {
+    _searchInput.value = TextEditingValue(
+      text: query,
+      selection: TextSelection.collapsed(offset: query.length),
+    );
+    FocusScope.of(context).unfocus();
+    _scheduleSearch(query, submit: true);
+  }
+
+  void _useTagSuggestion(String tag) {
+    final input = _searchInput.text.trimRight();
+    final lastSpace = input.lastIndexOf(RegExp(r'\s'));
+    _searchFromSuggestion('${input.substring(0, lastSpace + 1)}$tag');
+  }
+
+  Future<void> _loadSearchHistory() async {
+    final mode = _searchMode;
+    final request = ++_historyRequest;
+    try {
+      final history = await _library.searchHistory(mode);
+      if (mounted && request == _historyRequest) {
+        setState(() => _history = history);
+      }
+    } catch (_) {
+      if (mounted && request == _historyRequest) {
+        setState(() => _message = '读取搜索历史失败。');
+      }
+    }
+  }
+
+  Future<void> _rememberSearch() async {
+    final mode = _searchMode;
+    final query = _searchQuery;
+    if (query.isEmpty) return;
+    try {
+      await _library.rememberSearch(mode, query);
+      if (mounted && mode == _searchMode) await _loadSearchHistory();
+    } catch (_) {
+      if (mounted && mode == _searchMode) {
+        ScaffoldMessenger.of(
+          context,
+        ).showSnackBar(const SnackBar(content: Text('保存搜索历史失败。')));
+      }
+    }
+  }
+
+  Future<void> _clearSearchHistory() async {
+    final mode = _searchMode;
+    try {
+      await _library.clearSearchHistory(mode);
+      if (mounted && mode == _searchMode) await _loadSearchHistory();
+    } catch (_) {
+      if (mounted && mode == _searchMode) {
+        setState(() => _message = '清空搜索历史失败。');
+      }
+    }
+  }
+
+  void _openAuthor(BookmarkAuthor author) {
+    Navigator.of(
+      context,
+    ).push<void>(MaterialPageRoute(builder: (_) => UsersPage(id: author.id)));
+  }
+
+  Future<void> _syncLatest() async {
+    if (!mounted || _syncing || _indexing) return;
+    setState(() {
+      _syncing = true;
+      _message = null;
+    });
+    try {
+      final changed = await _indexer.syncLatest(widget.visibility);
+      if (mounted && changed)
+        await _loadOrder(keepPosition: _shuffled || _start > 0);
+    } catch (_) {
+      if (mounted) setState(() => _message = '同步最新收藏失败，可以重试。');
+    } finally {
+      if (mounted) setState(() => _syncing = false);
+    }
+  }
+
+  void _showPage(int offset, {bool force = false}) {
+    _start = offset;
+    final visibleIds = _ids.sublist(
+      offset,
+      min(offset + _pageSize, _ids.length),
+    );
+    if (!force && listEquals(visibleIds, _visibleIds)) return;
+    _visibleIds = visibleIds;
+    _visibleArtworks = _loadVisibleArtworks(visibleIds);
+  }
+
+  void _toggleShuffle() {
+    if (widget._searchOnly && widget._searchAuthor == null && !_shuffled) {
+      unawaited(_rememberSearch());
+      FocusScope.of(context).unfocus();
+    }
+    setState(() {
+      _shuffled = !_shuffled;
+      _shuffleRange = null;
+      _tagSuggestions = [];
+      _ids = _shuffled ? (_orderedIds.toList()..shuffle()) : _orderedIds;
+      _showPage(0);
+    });
+  }
+
+  Future<void> _shuffleWithinRange() async {
+    final folder = _folder;
+    final orderedIds = _orderedIds;
+    final count = orderedIds.length;
+    final range = await showDialog<({int first, int last})>(
+      context: context,
+      builder: (context) {
+        int? first = 1;
+        int? last = count;
+        return StatefulBuilder(
+          builder: (context, update) {
+            final start = first;
+            final end = last;
+            return AlertDialog(
+              title: const Text('范围打乱'),
+              scrollable: true,
+              content: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text('按当前列表的原顺序选择第 1–$count 条，包含起止两条。'),
+                  const SizedBox(height: 12),
+                  TextFormField(
+                    initialValue: '1',
+                    decoration: const InputDecoration(labelText: '起始序号'),
+                    keyboardType: TextInputType.number,
+                    textInputAction: TextInputAction.next,
+                    inputFormatters: [FilteringTextInputFormatter.digitsOnly],
+                    onChanged: (input) =>
+                        update(() => first = int.tryParse(input)),
+                  ),
+                  const SizedBox(height: 8),
+                  TextFormField(
+                    initialValue: '$count',
+                    decoration: const InputDecoration(labelText: '结束序号'),
+                    keyboardType: TextInputType.number,
+                    inputFormatters: [FilteringTextInputFormatter.digitsOnly],
+                    onChanged: (input) =>
+                        update(() => last = int.tryParse(input)),
+                  ),
+                ],
+              ),
+              actions: [
+                TextButton(
+                  onPressed: () => Navigator.pop(context),
+                  child: const Text('取消'),
+                ),
+                TextButton(
+                  onPressed:
+                      start != null &&
+                          end != null &&
+                          start >= 1 &&
+                          start <= end &&
+                          end <= count
+                      ? () => Navigator.pop(context, (first: start, last: end))
+                      : null,
+                  child: const Text('打乱此范围'),
+                ),
+              ],
+            );
+          },
+        );
+      },
+    );
+    if (!mounted || range == null || _folder != folder) return;
+    final selected = orderedIds.sublist(range.first - 1, range.last);
+    if (!identical(orderedIds, _orderedIds)) {
+      final available = _orderedIds.toSet();
+      selected.retainWhere(available.contains);
+    }
+    setState(() {
+      _shuffled = true;
+      _shuffleRange = range;
+      _ids = selected..shuffle();
+      _selection.clear();
+      _showPage(0);
+    });
+  }
+
+  Future<List<IllustStore>> _loadVisibleArtworks(List<int> ids) async {
+    final artworks = await _library.cachedArtworks(ids);
+    final missing = ids.where((id) => !artworks.containsKey(id)).toList();
+    for (var start = 0; start < missing.length && mounted; start += 4) {
+      await Future.wait(
+        missing.skip(start).take(4).map((id) async {
+          if (accountStore.now?.userId != widget.accountId.toString()) return;
+          try {
+            final response = await apiClient.getIllustDetail(id);
+            if (accountStore.now?.userId != widget.accountId.toString()) return;
+            final data = response.data['illust'] as Map<String, dynamic>;
+            artworks[id] = Illusts.fromJson(data);
+          } catch (_) {
+            // Deleted or unavailable works keep their place in the index.
+          }
+        }),
+      );
+    }
+    return [
+      for (final id in ids)
+        if (artworks[id] case final artwork?)
+          if (!artwork.hateByUser(ai: false)) IllustStore(id, artwork),
+    ];
+  }
+
+  Future<void> _backup(bool restore) async {
+    try {
+      if (restore) {
+        final bytes = await SAFPlugin.openFile();
+        if (bytes == null) return;
+        await _library.importBackup(utf8.decode(bytes));
+        await _loadOrder();
+      } else {
+        final uri = await SAFPlugin.createFile(
+          'pixez-collections-${widget.accountId}.json',
+          'application/json',
+        );
+        if (uri == null) return;
+        final contents = await _library.exportBackup();
+        await SAFPlugin.writeUri(
+          uri,
+          Uint8List.fromList(utf8.encode(contents)),
+        );
+      }
+      if (mounted) setState(() => _message = restore ? '已合并备份' : '已导出备份');
+    } catch (_) {
+      if (mounted)
+        setState(
+          () => _message = restore ? '无法恢复此备份，请检查文件和 Pixiv 账号。' : '保存备份失败。',
+        );
+    }
+  }
+
+  Future<void> _buildIndex({bool refresh = false}) async {
+    if (_indexing || _syncing) return;
+    setState(() {
+      _indexing = true;
+      _pauseRequested = false;
+      _message = null;
+    });
+    try {
+      final changed = await _indexer.syncLatest(widget.visibility);
+      if (!mounted || _pauseRequested) return;
+      if (changed) await _loadOrder(keepPosition: _shuffled || _start > 0);
+      if (!mounted || _pauseRequested) return;
+      final progressClock = Stopwatch()..start();
+      await _indexer.index(
+        widget.visibility,
+        refresh: refresh,
+        onPageSaved: () async {
+          if (progressClock.elapsedMilliseconds < 350) return;
+          progressClock.reset();
+          final count = await _library.indexedCount(
+            widget.visibility,
+            refresh: refresh,
+          );
+          if (mounted && _indexing) _scanCount.value = count;
+        },
+      );
+      if (mounted && !_pauseRequested) {
+        await _indexer.syncLatest(widget.visibility);
+      }
+    } catch (_) {
+      if (mounted) setState(() => _message = '读取收藏失败，可从上次进度重试。');
+    } finally {
+      if (mounted) {
+        try {
+          await _loadOrder(
+            keepPosition: _shuffled || _start > 0,
+            forcePage: refresh,
+          );
+        } finally {
+          if (mounted) {
+            _scanCount.value = null;
+            setState(() => _indexing = false);
+          }
+        }
+      }
+    }
+  }
+
+  void _pauseIndex() {
+    setState(() => _pauseRequested = true);
+    _indexer.stop();
+  }
+
+  Future<void> _jump() async {
+    final result = await showDialog<int>(
+      context: context,
+      builder: (context) {
+        int? target;
+        return StatefulBuilder(
+          builder: (context, update) => AlertDialog(
+            title: Text(
+              widget._searchOnly || _shuffled ? '跳转到列表位置' : '跳转到收藏位置',
+            ),
+            content: TextField(
+              decoration: InputDecoration(hintText: '1–${_ids.length}'),
+              keyboardType: TextInputType.number,
+              autofocus: true,
+              onChanged: (value) => update(() => target = int.tryParse(value)),
+            ),
+            actions: [
+              TextButton(
+                onPressed:
+                    target != null && target! > 0 && target! <= _ids.length
+                    ? () => Navigator.pop(context, target)
+                    : null,
+                child: const Text('跳转'),
+              ),
+            ],
+          ),
+        );
+      },
+    );
+    if (!mounted || result == null) return;
+    if (result <= _ids.length) setState(() => _showPage(result - 1));
+  }
+
+  Future<void> _chooseFolder({List<int>? addIds}) async {
+    try {
+      await _showFolders(addIds: addIds);
+    } catch (_) {
+      if (mounted) setState(() => _message = '无法读取或保存收藏夹，请重试。');
+    }
+  }
+
+  Future<void> _showFolders({List<int>? addIds}) async {
+    final folders = await _library.folders();
+    if (!mounted) return;
+    final choice =
+        await showModalBottomSheet<({String? folder, _FolderAction action})>(
+          context: context,
+          showDragHandle: true,
+          builder: (context) => SafeArea(
+            child: ListView(
+              shrinkWrap: true,
+              children: [
+                if (addIds == null)
+                  ListTile(
+                    leading: const Icon(Icons.collections_bookmark_outlined),
+                    title: const Text('全部收藏'),
+                    selected: _folder == null,
+                    onTap: () => Navigator.pop(context, (
+                      folder: null,
+                      action: _FolderAction.open,
+                    )),
+                  ),
+                ListTile(
+                  leading: const Icon(Icons.create_new_folder_outlined),
+                  title: const Text('新建收藏夹'),
+                  onTap: () => Navigator.pop(context, (
+                    folder: null,
+                    action: _FolderAction.create,
+                  )),
+                ),
+                if (addIds == null && folders.length > 1)
+                  ListTile(
+                    leading: const Icon(Icons.sort),
+                    title: const Text('调整收藏夹顺序'),
+                    onTap: () => Navigator.pop(context, (
+                      folder: null,
+                      action: _FolderAction.reorder,
+                    )),
+                  ),
+                for (final folder in folders)
+                  ListTile(
+                    leading: const Icon(Icons.folder_outlined),
+                    title: Text(folder.name),
+                    selected: addIds == null && _folder == folder.id,
+                    trailing: addIds == null && _folder == folder.id
+                        ? const Icon(Icons.check)
+                        : null,
+                    onTap: () => Navigator.pop(context, (
+                      folder: folder.id,
+                      action: _FolderAction.open,
+                    )),
+                  ),
+              ],
+            ),
+          ),
+        );
+    if (!mounted || choice == null) return;
+    switch (choice.action) {
+      case _FolderAction.open:
+        await _useFolder(choice.folder, addIds: addIds);
+      case _FolderAction.create:
+        await _createFolder(addIds: addIds);
+      case _FolderAction.reorder:
+        final order = await Navigator.of(context).push<List<String>>(
+          MaterialPageRoute(
+            builder: (_) => _BookmarkFolderOrderPage(folders: folders),
+          ),
+        );
+        if (order != null) await _library.reorderFolders(order);
+    }
+  }
+
+  Future<void> _createFolder({List<int>? addIds}) async {
+    final name = await showDialog<String>(
+      context: context,
+      builder: (context) {
+        var value = '';
+        return StatefulBuilder(
+          builder: (context, update) => AlertDialog(
+            title: const Text('新建收藏夹'),
+            content: TextField(
+              autofocus: true,
+              textInputAction: TextInputAction.done,
+              decoration: const InputDecoration(hintText: '收藏夹名称'),
+              onChanged: (input) => update(() => value = input.trim()),
+              onSubmitted: (input) {
+                if (input.trim().isNotEmpty)
+                  Navigator.pop(context, input.trim());
+              },
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(context),
+                child: const Text('取消'),
+              ),
+              TextButton(
+                onPressed: value.isEmpty
+                    ? null
+                    : () => Navigator.pop(context, value),
+                child: const Text('新建'),
+              ),
+            ],
+          ),
+        );
+      },
+    );
+    if (!mounted || name == null) return;
+    try {
+      final folderId = await _library.createFolder(name);
+      if (mounted) await _useFolder(folderId, addIds: addIds);
+    } catch (_) {
+      if (mounted) setState(() => _message = '无法新建收藏夹，请重试。');
+    }
+  }
+
+  Future<void> _useFolder(String? folderId, {List<int>? addIds}) async {
+    if (addIds != null && folderId != null) {
+      await _library.addToFolder(folderId, addIds);
+      if (!mounted) return;
+      setState(() {
+        _selection.clear();
+        _selecting = false;
+      });
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(const SnackBar(content: Text('已加入收藏夹')));
+      if (_folder == folderId) await _loadOrder(keepPosition: true);
+    } else {
+      final folders = folderId == null ? null : await _library.folders();
+      if (!mounted) return;
+      _folder = folderId;
+      _folderName = folders
+          ?.where((folder) => folder.id == folderId)
+          .firstOrNull
+          ?.name;
+      _selection.clear();
+      _selecting = false;
+      await _loadOrder(shuffle: false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final end = min(_start + _pageSize, _ids.length);
+    final search = widget._searchOnly;
+    final author = widget._searchAuthor;
+    return Scaffold(
+      appBar: AppBar(
+        elevation: 0,
+        title: author != null
+            ? Text(author.name.isEmpty ? '@${author.account}' : author.name)
+            : search
+            ? TextField(
+                controller: _searchInput,
+                autofocus: true,
+                maxLength: 256,
+                textInputAction: TextInputAction.search,
+                decoration: InputDecoration(
+                  hintText: _searchingAuthors ? '作者名、账号或链接' : '作品标题、标签或链接',
+                  border: InputBorder.none,
+                  counterText: '',
+                ),
+                onChanged: (input) {
+                  if (input.contains(' OR ')) _tagMode = TagMode.any;
+                  if (input.isEmpty) _tagMode = TagMode.all;
+                  _scheduleSearch(input);
+                },
+                onSubmitted: (_) => _runSearch(remember: true),
+              )
+            : Text(_folderName ?? '收藏整理'),
+        actions: [
+          if (author != null)
+            IconButton(
+              tooltip: '作者主页',
+              onPressed: () => _openAuthor(author),
+              icon: const Icon(Icons.person_outline),
+            )
+          else if (search) ...[
+            IconButton(
+              tooltip: '执行搜索',
+              onPressed: () {
+                FocusScope.of(context).unfocus();
+                unawaited(_runSearch(remember: true));
+              },
+              icon: const Icon(Icons.search),
+            ),
+            IconButton(
+              tooltip: '清空搜索',
+              onPressed: () {
+                _tagMode = TagMode.all;
+                _searchInput.clear();
+                _scheduleSearch('');
+              },
+              icon: const Icon(Icons.clear),
+            ),
+          ] else ...[
+            IconButton(
+              tooltip: '搜索收藏',
+              onPressed: _openSearch,
+              icon: const Icon(Icons.search),
+            ),
+            IconButton(
+              tooltip: _selecting ? '退出多选' : '多选',
+              onPressed: () => setState(() {
+                _selecting = !_selecting;
+                _selection.clear();
+              }),
+              icon: Icon(_selecting ? Icons.close : Icons.checklist),
+            ),
+            PopupMenuButton<_LibraryAction>(
+              tooltip: '更多',
+              onSelected: (action) {
+                switch (action) {
+                  case _LibraryAction.export:
+                    unawaited(_backup(false));
+                  case _LibraryAction.restore:
+                    unawaited(_backup(true));
+                  case _LibraryAction.rescan:
+                    unawaited(_buildIndex(refresh: true));
+                }
+              },
+              itemBuilder: (_) => [
+                if (_complete)
+                  PopupMenuItem(
+                    value: _LibraryAction.rescan,
+                    enabled: !_indexing && !_syncing,
+                    child: Text(_refreshPending ? '继续完整重扫' : '完整重扫收藏'),
+                  ),
+                PopupMenuItem(
+                  value: _LibraryAction.export,
+                  enabled: !_indexing && !_syncing,
+                  child: const Text('导出备份'),
+                ),
+                PopupMenuItem(
+                  value: _LibraryAction.restore,
+                  enabled: !_indexing && !_syncing,
+                  child: const Text('导入备份'),
+                ),
+              ],
+            ),
+          ],
+        ],
+      ),
+      body: Column(
+        children: [
+          if (search && author == null)
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 12),
+              child: SizedBox(
+                width: double.infinity,
+                child: SegmentedButton<BookmarkSearchMode>(
+                  segments: const [
+                    ButtonSegment(
+                      value: BookmarkSearchMode.artworks,
+                      label: Text('作品'),
+                    ),
+                    ButtonSegment(
+                      value: BookmarkSearchMode.authors,
+                      label: Text('作者'),
+                    ),
+                  ],
+                  selected: {_searchMode},
+                  onSelectionChanged: (selected) {
+                    if (selected.single == _searchMode) return;
+                    _searchMode = selected.single;
+                    _history = [];
+                    _scheduleSearch(_searchInput.text);
+                    unawaited(_loadSearchHistory());
+                  },
+                ),
+              ),
+            ),
+          if (search &&
+              author == null &&
+              !_searchingAuthors &&
+              TagQuery.parse(_searchInput.text).terms.length > 1)
+            TagModePicker(
+              mode: _tagMode,
+              onChanged: (mode) {
+                _tagMode = mode;
+                _scheduleSearch(_searchInput.text);
+              },
+            ),
+          if (search) _buildSearchStatus() else _buildActions(),
+          if (_tagSuggestions.isNotEmpty) _buildTagSuggestions(),
+          if (_indexing || _syncing || _searching)
+            const LinearProgressIndicator(),
+          if (_message case final message?)
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+              child: Text(
+                message,
+                style: Theme.of(context).textTheme.bodySmall,
+              ),
+            ),
+          Expanded(child: search ? _buildSearchResults() : _buildArtworks()),
+          if (_ids.isNotEmpty) _buildPager(end),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildSearchStatus() {
+    final author = widget._searchAuthor;
+    final showCount =
+        !_searching && (author != null || _searchInput.text.trim().isNotEmpty);
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
+      child: Row(
+        children: [
+          Expanded(
+            child: Text(
+              _searchScope == null ? '全部收藏（含私密）' : (_folderName ?? '当前收藏夹'),
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+            ),
+          ),
+          if (_folder != null)
+            TextButton(
+              onPressed: () {
+                _searchAll = !_searchAll;
+                _scheduleSearch(_searchInput.text);
+                if (author != null) unawaited(_runSearch());
+              },
+              child: Text(_searchAll ? '只搜当前夹' : '搜全部'),
+            ),
+          if (showCount)
+            Padding(
+              padding: const EdgeInsets.only(left: 8),
+              child: Text(
+                _searchingAuthors
+                    ? '${_authors.length} 位作者'
+                    : '${_ids.length} 条结果',
+              ),
+            ),
+          if (_ids.length > 1 || _shuffled)
+            TextButton(
+              onPressed: _toggleShuffle,
+              child: Text(_shuffled ? '恢复顺序' : '打乱结果'),
+            ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildTagSuggestions() {
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 12),
+      child: Row(
+        children: [
+          Text('标签建议', style: Theme.of(context).textTheme.bodySmall),
+          const SizedBox(width: 8),
+          Expanded(
+            child: SingleChildScrollView(
+              scrollDirection: Axis.horizontal,
+              child: Row(
+                spacing: 8,
+                children: [
+                  for (final tag in _tagSuggestions)
+                    ActionChip(
+                      label: Text(tag),
+                      onPressed: () => _useTagSuggestion(tag),
+                    ),
+                ],
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildSearchResults() {
+    if (widget._searchAuthor == null && _searchInput.text.trim().isEmpty) {
+      return _buildSearchHistory();
+    }
+    if (_searching && _orderedIds.isEmpty && _authors.isEmpty) {
+      return const Center(child: Text('正在搜索本地收藏…'));
+    }
+    if (!_searchingAuthors) return _buildArtworks();
+    if (_authors.isEmpty) {
+      return const Center(child: Text('已索引的收藏中没有匹配的作者'));
+    }
+    return ListView.builder(
+      itemCount: _authors.length,
+      itemBuilder: (context, index) {
+        final author = _authors[index];
+        return ListTile(
+          leading: const Icon(Icons.person_outline),
+          title: Text(author.name.isEmpty ? 'Pixiv ${author.id}' : author.name),
+          subtitle: Text(
+            author.account.isEmpty ? 'ID ${author.id}' : '@${author.account}',
+          ),
+          onTap: () {
+            unawaited(_rememberSearch());
+            _openSearch(author: author);
+          },
+          trailing: IconButton(
+            tooltip: '作者主页',
+            icon: const Icon(Icons.open_in_new),
+            onPressed: () {
+              unawaited(_rememberSearch());
+              _openAuthor(author);
+            },
+          ),
+        );
+      },
+    );
+  }
+
+  Widget _buildSearchHistory() {
+    if (_history.isEmpty) {
+      return Center(
+        child: Text(_searchingAuthors ? '搜索收藏里的作者' : '搜索标题、标签、作品 ID 或链接'),
+      );
+    }
+    return ListView.builder(
+      itemCount: _history.length + 1,
+      itemBuilder: (context, index) {
+        if (index == 0) {
+          return ListTile(
+            title: const Text('搜索历史'),
+            trailing: TextButton(
+              onPressed: _clearSearchHistory,
+              child: const Text('清空历史'),
+            ),
+          );
+        }
+        final query = _history[index - 1];
+        return ListTile(
+          leading: const Icon(Icons.history),
+          title: Text(query, maxLines: 1, overflow: TextOverflow.ellipsis),
+          onTap: () {
+            if (!_searchingAuthors) _tagMode = TagQuery.parse(query).mode;
+            _searchFromSuggestion(query);
+          },
+        );
+      },
+    );
+  }
+
+  String? _searchInputMessage() {
+    if (!widget._searchOnly) return null;
+    if (_message != null) return '';
+    return _ids.isEmpty ? '已索引的收藏中没有匹配结果' : '找到的作品暂时无法显示';
+  }
+
+  Widget _buildActions() {
+    final textTheme = Theme.of(context).textTheme;
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(12, 4, 12, 4),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Expanded(
+                child: FilledButton.tonalIcon(
+                  style: FilledButton.styleFrom(
+                    padding: const EdgeInsets.symmetric(horizontal: 8),
+                  ),
+                  icon: const Icon(Icons.folder_open_outlined, size: 19),
+                  label: const Text(
+                    '收藏夹',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                  onPressed: () => _chooseFolder(),
+                ),
+              ),
+              IconButton(
+                tooltip: '新建收藏夹',
+                icon: const Icon(Icons.create_new_folder_outlined),
+                onPressed: () => _createFolder(),
+              ),
+              const SizedBox(height: 22, child: VerticalDivider(width: 14)),
+              TextButton.icon(
+                style: TextButton.styleFrom(
+                  padding: const EdgeInsets.symmetric(horizontal: 6),
+                ),
+                icon: Icon(_shuffled ? Icons.sort : Icons.shuffle, size: 18),
+                label: Text(_shuffled ? '恢复顺序' : '打乱'),
+                onPressed: _ids.isEmpty && !_shuffled ? null : _toggleShuffle,
+              ),
+              TextButton(
+                style: TextButton.styleFrom(
+                  padding: const EdgeInsets.symmetric(horizontal: 6),
+                ),
+                onPressed: _orderedIds.isEmpty ? null : _shuffleWithinRange,
+                child: const Text('范围打乱'),
+              ),
+            ],
+          ),
+          if (_shuffleRange case final range?)
+            Text(
+              '原顺序第 ${range.first}–${range.last} 条 · ${_ids.length} 件',
+              style: textTheme.bodySmall,
+            ),
+          if (_selecting)
+            Wrap(
+              crossAxisAlignment: WrapCrossAlignment.center,
+              spacing: 6,
+              children: [
+                Text('已选 ${_selection.length} 项', style: textTheme.bodySmall),
+                TextButton(
+                  onPressed: _selection.isEmpty
+                      ? null
+                      : () => _chooseFolder(addIds: _selection.toList()),
+                  child: const Text('加入收藏夹'),
+                ),
+                if (_folder case final folder?)
+                  TextButton(
+                    onPressed: _selection.isEmpty
+                        ? null
+                        : () async {
+                            try {
+                              await _library.removeFromFolder(
+                                folder,
+                                _selection.toList(),
+                              );
+                              _selection.clear();
+                              await _loadOrder(keepPosition: true);
+                            } catch (_) {
+                              if (mounted)
+                                setState(() => _message = '无法移除作品，请重试。');
+                            }
+                          },
+                    child: const Text('从此夹移除'),
+                  ),
+              ],
+            )
+          else
+            Row(
+              children: [
+                Expanded(
+                  child: ValueListenableBuilder<int?>(
+                    valueListenable: _scanCount,
+                    builder: (context, count, _) => Text(
+                      _syncing
+                          ? '正在同步最新收藏'
+                          : (count == null
+                                ? (_folder == null
+                                      ? '已索引 $_indexed 条'
+                                      : '夹内共 ${_orderedIds.length} 件')
+                                : '已扫描 $count 条'),
+                      style: textTheme.bodySmall,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                  ),
+                ),
+                TextButton(
+                  onPressed: _indexing || _syncing ? null : _syncLatest,
+                  child: const Text('同步最新'),
+                ),
+                if (!_complete || _indexing)
+                  TextButton(
+                    onPressed: _indexing
+                        ? (_pauseRequested ? null : _pauseIndex)
+                        : (_syncing ? null : () => _buildIndex()),
+                    child: Text(_indexing ? '暂停' : '补齐旧收藏'),
+                  ),
+              ],
+            ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildArtworks() {
+    return FutureBuilder<List<IllustStore>>(
+      key: ValueKey((_shuffleRange, widget._searchOnly && _shuffled)),
+      future: _visibleArtworks,
+      builder: (context, snapshot) {
+        if (snapshot.hasError) return const Center(child: Text('读取本地索引失败'));
+        if (!snapshot.hasData)
+          return const Center(child: CircularProgressIndicator());
+        final artworks = snapshot.data!;
+        if (artworks.isEmpty) {
+          final searchMessage = _searchInputMessage();
+          return Center(
+            child: Text(
+              searchMessage ??
+                  (_shuffleRange != null
+                      ? '此范围内没有可显示的作品'
+                      : (_folder == null ? '当前没有可显示的收藏' : '此收藏夹没有可显示的作品')),
+              style: Theme.of(context).textTheme.bodyMedium,
+            ),
+          );
+        }
+        final landscape =
+            MediaQuery.of(context).orientation == Orientation.landscape;
+        final adaptive = landscape
+            ? userSetting.hCrossAdapt
+            : userSetting.crossAdapt;
+        final width = landscape
+            ? userSetting.hCrossAdapterWidth
+            : userSetting.crossAdapterWidth;
+        final fixedColumns = landscape
+            ? userSetting.hCrossCount
+            : userSetting.crossCount;
+        final columns = adaptive
+            ? max(
+                1,
+                (MediaQuery.sizeOf(context).width / width.clamp(50, 2160))
+                    .floor(),
+              )
+            : max(1, fixedColumns);
+        return EasyRefresh.builder(
+          header: PixezDefault.header(context),
+          onRefresh: widget._searchOnly ? _runSearch : _syncLatest,
+          childBuilder: (context, physics) => WaterfallFlow.builder(
+            key: ValueKey((_folder, _start, _shuffled)),
+            physics: AlwaysScrollableScrollPhysics(parent: physics),
+            padding: const EdgeInsets.all(5),
+            gridDelegate: SliverWaterfallFlowDelegateWithFixedCrossAxisCount(
+              crossAxisCount: columns,
+            ),
+            itemCount: artworks.length,
+            itemBuilder: (context, index) {
+              final artwork = artworks[index];
+              final id = artwork.illusts!.id;
+              final card = IllustCard(
+                key: ValueKey(id),
+                store: artwork,
+                iStores: artworks,
+                lightingStore: _lighting,
+                onOpen: widget._searchOnly && widget._searchAuthor == null
+                    ? () => unawaited(_rememberSearch())
+                    : null,
+                onLongPress: () => _chooseFolder(addIds: [id]),
+              );
+              if (!_selecting) return card;
+              return Stack(
+                children: [
+                  card,
+                  Positioned.fill(
+                    child: GestureDetector(
+                      behavior: HitTestBehavior.opaque,
+                      onTap: () => _toggleSelection(id),
+                    ),
+                  ),
+                  Positioned(
+                    top: 6,
+                    left: 6,
+                    child: Checkbox(
+                      value: _selection.contains(id),
+                      onChanged: (_) => _toggleSelection(id),
+                    ),
+                  ),
+                ],
+              );
+            },
+          ),
+        );
+      },
+    );
+  }
+
+  void _toggleSelection(int id) {
+    setState(() {
+      if (!_selection.remove(id)) _selection.add(id);
+    });
+  }
+
+  Widget _buildPager(int end) {
+    return SafeArea(
+      top: false,
+      child: Row(
+        mainAxisAlignment: MainAxisAlignment.center,
+        children: [
+          IconButton(
+            tooltip: '上一批',
+            onPressed: _start == 0
+                ? null
+                : () => setState(() => _showPage(max(_start - _pageSize, 0))),
+            icon: const Icon(Icons.chevron_left),
+          ),
+          TextButton(
+            onPressed: _jump,
+            child: Text('${_start + 1}–$end / ${_ids.length}'),
+          ),
+          IconButton(
+            tooltip: '下一批',
+            onPressed: end == _ids.length
+                ? null
+                : () => setState(() => _showPage(end)),
+            icon: const Icon(Icons.chevron_right),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _BookmarkFolderOrderPage extends StatefulWidget {
+  const _BookmarkFolderOrderPage({required this.folders});
+
+  final List<BookmarkFolder> folders;
+
+  @override
+  State<_BookmarkFolderOrderPage> createState() =>
+      _BookmarkFolderOrderPageState();
+}
+
+class _BookmarkFolderOrderPageState extends State<_BookmarkFolderOrderPage> {
+  late final _folders = widget.folders.toList();
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(
+        elevation: 0,
+        title: const Text('调整收藏夹顺序'),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(
+              context,
+              _folders.map((folder) => folder.id).toList(),
+            ),
+            child: const Text('保存'),
+          ),
+        ],
+      ),
+      body: SafeArea(
+        top: false,
+        child: ReorderableListView.builder(
+          buildDefaultDragHandles: false,
+          header: const Padding(
+            padding: EdgeInsets.fromLTRB(16, 8, 16, 8),
+            child: Text('拖动右侧手柄调整顺序'),
+          ),
+          itemCount: _folders.length,
+          itemBuilder: (context, index) {
+            final folder = _folders[index];
+            return ListTile(
+              key: ValueKey(folder.id),
+              leading: const Icon(Icons.folder_outlined),
+              title: Text(folder.name),
+              trailing: ReorderableDragStartListener(
+                index: index,
+                child: const Padding(
+                  padding: EdgeInsets.all(8),
+                  child: Icon(Icons.drag_handle),
+                ),
+              ),
+            );
+          },
+          onReorderItem: (oldIndex, newIndex) => setState(() {
+            _folders.insert(newIndex, _folders.removeAt(oldIndex));
+          }),
+        ),
+      ),
+    );
+  }
+}

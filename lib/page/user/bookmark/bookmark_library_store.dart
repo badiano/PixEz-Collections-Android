@@ -1,0 +1,888 @@
+import 'dart:convert';
+import 'dart:math';
+
+import 'package:flutter/foundation.dart' show compute;
+import 'package:path/path.dart' as path;
+import 'package:pixez/models/illust.dart';
+import 'package:pixez/page/search/tag_query.dart';
+import 'package:sqflite/sqflite.dart';
+
+enum BookmarkVisibility { public, private }
+
+enum BookmarkSearchMode { artworks, authors }
+
+typedef BookmarkPageCursor = ({String? nextUrl, bool complete});
+typedef BookmarkFolder = ({String id, String name});
+typedef BookmarkAuthor = ({int id, String name, String account});
+
+Map<String, Object?> _searchColumns(Illusts artwork) {
+  final labels = [
+    for (final tag in artwork.tags) ...[
+      tag.name,
+      if (tag.translatedName case final name?) name,
+    ],
+  ].join('\n');
+  return {
+    'search_text': '${artwork.title}\n$labels'.toLowerCase(),
+    'tag_labels': labels,
+    'author_id': artwork.user.id,
+    'author_name': artwork.user.name,
+    'author_account': artwork.user.account,
+    'author_text': '${artwork.user.name}\n${artwork.user.account}'
+        .toLowerCase(),
+  };
+}
+
+List<Map<String, Object?>> _searchColumnsFromJson(List<String> artworks) => [
+  for (final artwork in artworks)
+    _searchColumns(
+      Illusts.fromJson(jsonDecode(artwork) as Map<String, dynamic>),
+    ),
+];
+
+List<String> _suggestionTerms(String term) => [
+  term,
+  if (term.length >= 2)
+    ...aliasSuggestions(term).where((name) => name != tagAliases(term).first),
+];
+
+List<String> _rankTags(({List<String> labels, String term}) input) {
+  final matches = <String, String>{};
+  final aliases = _suggestionTerms(
+    input.term,
+  ).expand(tagAliases).map((name) => name.toLowerCase()).toSet();
+  if (aliases.contains('girlsbandcry')) aliases.add('girls band cry');
+  for (final labelList in input.labels) {
+    for (final rawLabel in labelList.split('\n')) {
+      final label = rawLabel.trim();
+      final key = label.toLowerCase();
+      if (aliases.any(key.contains)) matches.putIfAbsent(key, () => label);
+    }
+  }
+  final keys = matches.keys.toList();
+  keys.sort((a, b) {
+    final aPrefix = a.startsWith(input.term);
+    final bPrefix = b.startsWith(input.term);
+    if (aPrefix != bPrefix) return aPrefix ? -1 : 1;
+    final length = a.length.compareTo(b.length);
+    return length == 0 ? a.compareTo(b) : length;
+  });
+  return [for (final key in keys.take(8)) matches[key]!];
+}
+
+/// Local library data belongs to a Pixiv account, independent of cloud sync.
+class BookmarkLibraryStore {
+  BookmarkLibraryStore(this.accountId);
+
+  final int accountId;
+  static final Random _random = Random.secure();
+  static final Future<Database> _database = _open();
+  static final _searchBackfills = <int, Future<void>>{};
+  static const _historyLimit = 30;
+  static const _createSearchHistory = '''
+    CREATE TABLE bookmark_search_history (
+      id INTEGER PRIMARY KEY,
+      account_id INTEGER NOT NULL,
+      mode TEXT NOT NULL,
+      query TEXT NOT NULL,
+      query_key TEXT NOT NULL,
+      UNIQUE (account_id, mode, query_key)
+    )
+  ''';
+
+  static Future<Database> _open() async {
+    return openDatabase(
+      path.join(await getDatabasesPath(), 'bookmark_library.db'),
+      version: 3,
+      onConfigure: (db) => db.execute('PRAGMA foreign_keys = ON'),
+      onUpgrade: (db, oldVersion, _) async {
+        if (oldVersion < 2)
+          await db.execute(
+            'ALTER TABLE bookmark_index ADD COLUMN search_text TEXT',
+          );
+        if (oldVersion < 3) {
+          final batch = db.batch();
+          for (final column in [
+            'tag_labels TEXT',
+            'author_id INTEGER',
+            'author_name TEXT',
+            'author_account TEXT',
+            'author_text TEXT',
+          ]) {
+            batch.execute('ALTER TABLE bookmark_index ADD COLUMN $column');
+          }
+          batch.execute(_createSearchHistory);
+          await batch.commit(noResult: true);
+        }
+      },
+      onCreate: (db, version) async {
+        final batch = db.batch();
+        batch.execute('''
+          CREATE TABLE bookmark_index (
+            account_id INTEGER NOT NULL,
+            visibility TEXT NOT NULL,
+            artwork_id INTEGER NOT NULL,
+            position INTEGER NOT NULL,
+            artwork_json TEXT,
+            search_text TEXT,
+            tag_labels TEXT,
+            author_id INTEGER,
+            author_name TEXT,
+            author_account TEXT,
+            author_text TEXT,
+            PRIMARY KEY (account_id, visibility, artwork_id),
+            UNIQUE (account_id, visibility, position)
+          )
+        ''');
+        batch.execute('''
+          CREATE TABLE bookmark_cursor (
+            account_id INTEGER NOT NULL,
+            visibility TEXT NOT NULL,
+            next_url TEXT,
+            position INTEGER NOT NULL,
+            PRIMARY KEY (account_id, visibility)
+          )
+        ''');
+        batch.execute('''
+          CREATE TABLE bookmark_folder (
+            account_id INTEGER NOT NULL,
+            folder_id TEXT NOT NULL,
+            name TEXT NOT NULL,
+            position INTEGER NOT NULL,
+            PRIMARY KEY (account_id, folder_id)
+          )
+        ''');
+        batch.execute('''
+          CREATE TABLE bookmark_folder_item (
+            account_id INTEGER NOT NULL,
+            folder_id TEXT NOT NULL,
+            artwork_id INTEGER NOT NULL,
+            PRIMARY KEY (account_id, folder_id, artwork_id),
+            FOREIGN KEY (account_id, folder_id)
+              REFERENCES bookmark_folder (account_id, folder_id)
+              ON DELETE CASCADE
+          )
+        ''');
+        batch.execute(_createSearchHistory);
+        await batch.commit(noResult: true);
+      },
+    );
+  }
+
+  Future<Map<String, Object?>?> _cursorRow(
+    DatabaseExecutor db,
+    BookmarkVisibility visibility, {
+    bool refresh = false,
+  }) async {
+    final rows = await db.query(
+      'bookmark_cursor',
+      where: 'account_id = ? AND visibility = ?',
+      whereArgs: [accountId, _scope(visibility, refresh)],
+      limit: 1,
+    );
+    return rows.isEmpty ? null : rows.single;
+  }
+
+  String _scope(BookmarkVisibility visibility, bool refresh) =>
+      refresh ? '${visibility.name}:refresh' : visibility.name;
+
+  Future<BookmarkPageCursor> cursor(
+    BookmarkVisibility visibility, {
+    bool refresh = false,
+  }) async {
+    final row = await _cursorRow(await _database, visibility, refresh: refresh);
+    final nextUrl = row?['next_url'] as String?;
+    return (nextUrl: nextUrl, complete: row != null && nextUrl == null);
+  }
+
+  /// Commits artwork order and the resume cursor together. If another caller
+  /// already saved this page, leave the newer state intact.
+  Future<bool> savePage({
+    required BookmarkVisibility visibility,
+    required String? requestedUrl,
+    required String? nextUrl,
+    required List<Illusts> artworks,
+    bool refresh = false,
+  }) async {
+    if (nextUrl != null && nextUrl == requestedUrl) {
+      throw StateError('Pixiv returned the same bookmark page cursor.');
+    }
+    final db = await _database;
+    return db.transaction((txn) async {
+      final row = await _cursorRow(txn, visibility, refresh: refresh);
+      if (row?['next_url'] != requestedUrl ||
+          (row != null && requestedUrl == null)) {
+        return false;
+      }
+      var position = (row?['position'] as int?) ?? 0;
+      final batch = txn.batch();
+      final scope = _scope(visibility, refresh);
+      for (final artwork in artworks) {
+        batch.insert('bookmark_index', {
+          'account_id': accountId,
+          'visibility': scope,
+          'artwork_id': artwork.id,
+          'position': position++,
+          'artwork_json': jsonEncode(artwork.toJson()),
+          ..._searchColumns(artwork),
+        }, conflictAlgorithm: ConflictAlgorithm.ignore);
+      }
+      batch.insert('bookmark_cursor', {
+        'account_id': accountId,
+        'visibility': scope,
+        'next_url': nextUrl,
+        'position': position,
+      }, conflictAlgorithm: ConflictAlgorithm.replace);
+      if (refresh && nextUrl == null) {
+        // Swap the complete replacement in one transaction. An interrupted
+        // refresh leaves the previous index available and the scan resumable.
+        for (final table in ['bookmark_index', 'bookmark_cursor']) {
+          batch.delete(
+            table,
+            where: 'account_id = ? AND visibility = ?',
+            whereArgs: [accountId, visibility.name],
+          );
+          batch.update(
+            table,
+            {'visibility': visibility.name},
+            where: 'account_id = ? AND visibility = ?',
+            whereArgs: [accountId, scope],
+          );
+        }
+      }
+      await batch.commit(noResult: true);
+      return true;
+    });
+  }
+
+  Future<List<({int id, int author, List<String> tags})>> recommendationSample(
+    BookmarkVisibility visibility,
+  ) async {
+    final db = await _database;
+    final rows = await db.query(
+      'bookmark_index',
+      columns: ['artwork_id', 'author_id', 'tag_labels'],
+      where: 'account_id = ? AND visibility = ? AND author_id IS NOT NULL',
+      whereArgs: [accountId, visibility.name],
+      orderBy: 'position',
+      limit: 400,
+    );
+    return [
+      for (final row in rows)
+        (
+          id: row['artwork_id'] as int,
+          author: row['author_id'] as int,
+          tags: (row['tag_labels'] as String?)?.split('\n') ?? <String>[],
+        ),
+    ];
+  }
+
+  Future<Map<int, Illusts>> cachedArtworks(List<int> ids) async {
+    if (ids.isEmpty) return {};
+    final db = await _database;
+    final rows = await db.query(
+      'bookmark_index',
+      columns: ['artwork_id', 'artwork_json'],
+      where:
+          "account_id = ? AND visibility IN ('public', 'private') AND artwork_json IS NOT NULL "
+          'AND artwork_id IN (${List.filled(ids.length, '?').join(',')})',
+      whereArgs: [accountId, ...ids],
+    );
+    return {
+      for (final row in rows)
+        (row['artwork_id'] as int): Illusts.fromJson(
+          jsonDecode(row['artwork_json'] as String) as Map<String, dynamic>,
+        ),
+    };
+  }
+
+  /// Recent bookmarks are inserted ahead of the existing index. The saved
+  /// cursor and its next position still belong to the older scan.
+  Future<void> prependArtworks(
+    BookmarkVisibility visibility,
+    List<Illusts> artworks,
+  ) async {
+    if (artworks.isEmpty) return;
+    final db = await _database;
+    await db.transaction((txn) async {
+      final rows = await txn.rawQuery(
+        '''
+        SELECT MIN(position) FROM bookmark_index
+        WHERE account_id = ? AND visibility = ?
+      ''',
+        [accountId, visibility.name],
+      );
+      var position = (rows.single.values.single as int? ?? 0) - artworks.length;
+      final batch = txn.batch();
+      for (final artwork in artworks) {
+        batch.insert('bookmark_index', {
+          'account_id': accountId,
+          'visibility': visibility.name,
+          'artwork_id': artwork.id,
+          'position': position++,
+          'artwork_json': jsonEncode(artwork.toJson()),
+          ..._searchColumns(artwork),
+        }, conflictAlgorithm: ConflictAlgorithm.ignore);
+      }
+      await batch.commit(noResult: true);
+    });
+  }
+
+  /// The offset counts unique entries, even when upstream pages overlapped.
+  Future<List<int>> artworkIds(
+    BookmarkVisibility visibility, {
+    int? offset,
+    int? limit,
+  }) async {
+    final db = await _database;
+    final rows = await db.query(
+      'bookmark_index',
+      columns: ['artwork_id'],
+      where: 'account_id = ? AND visibility = ?',
+      whereArgs: [accountId, visibility.name],
+      orderBy: 'position',
+      offset: offset,
+      limit: limit,
+    );
+    return rows.map((row) => row['artwork_id'] as int).toList();
+  }
+
+  Future<List<int>> searchArtworkIds(String input, {String? folderId}) async {
+    final query = input.trim();
+    if (query.isEmpty) return [];
+    final db = await _database;
+    final artworkId = _pixivIdFromSearch(query, 'artworks');
+    if (artworkId != null) {
+      final rows = folderId == null
+          ? await db.rawQuery(
+              '''
+              SELECT artwork_id FROM bookmark_index
+              WHERE account_id = ? AND artwork_id = ? AND visibility IN ('public', 'private')
+              UNION SELECT artwork_id FROM bookmark_folder_item
+              WHERE account_id = ? AND artwork_id = ?
+            ''',
+              [accountId, artworkId, accountId, artworkId],
+            )
+          : await db.query(
+              'bookmark_folder_item',
+              columns: ['artwork_id'],
+              where: 'account_id = ? AND folder_id = ? AND artwork_id = ?',
+              whereArgs: [accountId, folderId, artworkId],
+            );
+      return rows.map((row) => row['artwork_id'] as int).toList();
+    }
+
+    await _ensureSearchColumns(db);
+    final (match, terms) = TagQuery.parse(query).sql('b.search_text');
+    return _artworkIdsMatching(db, folderId, match, terms);
+  }
+
+  Future<List<int>> authorArtworkIds(int authorId, {String? folderId}) async {
+    final db = await _database;
+    await _ensureSearchColumns(db);
+    return _artworkIdsMatching(db, folderId, 'b.author_id = ?', [authorId]);
+  }
+
+  Future<List<BookmarkAuthor>> searchAuthors(
+    String input, {
+    String? folderId,
+  }) async {
+    final query = input.trim();
+    if (query.isEmpty || query == '@') return [];
+    final authorId = _pixivIdFromSearch(query, 'users');
+    final (match, args) = authorId == null
+        ? _keywordMatch(
+            query.replaceFirst(RegExp(r'^@'), '').trim(),
+            'b.author_text',
+          )
+        : ('b.author_id = ?', <Object>[authorId]);
+    final db = await _database;
+    await _ensureSearchColumns(db);
+    final rows = await db.rawQuery(
+      '''
+      SELECT b.author_id, b.author_name, b.author_account, MIN(b.position)
+      FROM bookmark_index b
+      WHERE b.account_id = ? AND b.visibility IN ('public', 'private')
+        AND b.author_id IS NOT NULL AND $match
+        ${_searchFolderFilter(folderId)}
+      GROUP BY b.author_id
+      ORDER BY b.author_name COLLATE NOCASE, b.author_id
+      ''',
+      [accountId, ...args, if (folderId != null) folderId],
+    );
+    return [
+      for (final row in rows)
+        (
+          id: row['author_id'] as int,
+          name: row['author_name'] as String,
+          account: row['author_account'] as String,
+        ),
+    ];
+  }
+
+  Future<List<String>> suggestTags(String input, {String? folderId}) async {
+    final query = input.trim();
+    if (query.isEmpty || _pixivIdFromSearch(query, 'artworks') != null)
+      return [];
+    final term = query.split(RegExp(r'\s+')).last.toLowerCase();
+    final (match, args) = TagQuery(
+      _suggestionTerms(term),
+      TagMode.any,
+    ).sql('b.search_text');
+    final db = await _database;
+    await _ensureSearchColumns(db);
+    final rows = await db.rawQuery(
+      '''
+      SELECT DISTINCT b.tag_labels
+      FROM bookmark_index b
+      WHERE b.account_id = ? AND b.visibility IN ('public', 'private')
+        AND b.tag_labels IS NOT NULL AND $match
+        ${_searchFolderFilter(folderId)}
+      ''',
+      [accountId, ...args, if (folderId != null) folderId],
+    );
+    if (rows.isEmpty) return [];
+    return compute(_rankTags, (
+      labels: rows.map((row) => row['tag_labels'] as String).toList(),
+      term: term,
+    ));
+  }
+
+  String _searchFolderFilter(String? folderId) => folderId == null
+      ? ''
+      : '''
+        AND EXISTS (
+          SELECT 1 FROM bookmark_folder_item f
+          WHERE f.account_id = b.account_id AND f.artwork_id = b.artwork_id AND f.folder_id = ?
+        )
+        ''';
+
+  (String, List<String>) _keywordMatch(String query, String column) {
+    final terms = query.toLowerCase().split(RegExp(r'\s+')).toSet().toList();
+    return (
+      List.filled(terms.length, 'instr($column, ?) > 0').join(' AND '),
+      terms,
+    );
+  }
+
+  Future<List<int>> _artworkIdsMatching(
+    Database db,
+    String? folderId,
+    String match,
+    List<Object> terms,
+  ) async {
+    final rows = folderId == null
+        ? await db.rawQuery(
+            '''
+            SELECT b.artwork_id FROM bookmark_index b
+            WHERE b.account_id = ? AND b.visibility IN ('public', 'private') AND $match
+            GROUP BY b.artwork_id
+            ORDER BY MIN(b.position), b.artwork_id DESC
+          ''',
+            [accountId, ...terms],
+          )
+        : await db.rawQuery(
+            '''
+            SELECT f.artwork_id FROM bookmark_folder_item f
+            WHERE f.account_id = ? AND f.folder_id = ? AND EXISTS (
+              SELECT 1 FROM bookmark_index b
+              WHERE b.account_id = f.account_id AND b.artwork_id = f.artwork_id
+              AND b.visibility IN ('public', 'private') AND $match
+            ) ORDER BY f.rowid
+          ''',
+            [accountId, folderId, ...terms],
+          );
+    return rows.map((row) => row['artwork_id'] as int).toList();
+  }
+
+  int? _pixivIdFromSearch(String input, String kind) {
+    if (RegExp(r'^\d+$').hasMatch(input)) return int.tryParse(input);
+    final url = Uri.tryParse(input.contains('://') ? input : 'https://$input');
+    if (url == null ||
+        (url.scheme != 'https' && url.scheme != 'http') ||
+        (url.host != 'pixiv.net' && url.host != 'www.pixiv.net'))
+      return null;
+    final segments = url.pathSegments;
+    if (segments.length >= 2 && segments[segments.length - 2] == kind) {
+      return int.tryParse(segments.last);
+    }
+    if (kind == 'artworks' && url.path == '/member_illust.php')
+      return int.tryParse(url.queryParameters['illust_id'] ?? '');
+    if (kind == 'users' && url.path == '/member.php')
+      return int.tryParse(url.queryParameters['id'] ?? '');
+    return null;
+  }
+
+  Future<void> _ensureSearchColumns(Database db) {
+    return _searchBackfills.putIfAbsent(accountId, () async {
+      try {
+        await _backfillSearchColumns(db);
+      } catch (_) {
+        _searchBackfills.remove(accountId);
+        rethrow;
+      }
+    });
+  }
+
+  /// Existing installations already have the artwork JSON. Fill only the
+  /// missing search fields, keeping the existing rows and cursors.
+  Future<void> _backfillSearchColumns(Database db) async {
+    var lastRow = 0;
+    while (true) {
+      final rows = await db.rawQuery(
+        '''
+        SELECT rowid, artwork_json FROM bookmark_index
+        WHERE account_id = ? AND rowid > ? AND author_id IS NULL AND artwork_json IS NOT NULL
+        ORDER BY rowid LIMIT 512
+      ''',
+        [accountId, lastRow],
+      );
+      if (rows.isEmpty) return;
+      lastRow = rows.last['rowid'] as int;
+      final columns = await compute(
+        _searchColumnsFromJson,
+        rows.map((row) => row['artwork_json'] as String).toList(),
+      );
+      final batch = db.batch();
+      for (final (index, row) in rows.indexed) {
+        batch.update(
+          'bookmark_index',
+          columns[index],
+          where: 'account_id = ? AND rowid = ? AND author_id IS NULL',
+          whereArgs: [accountId, row['rowid']],
+        );
+      }
+      await batch.commit(noResult: true);
+    }
+  }
+
+  Future<List<String>> searchHistory(BookmarkSearchMode mode) async {
+    final db = await _database;
+    final rows = await db.query(
+      'bookmark_search_history',
+      columns: ['query'],
+      where: 'account_id = ? AND mode = ?',
+      whereArgs: [accountId, mode.name],
+      orderBy: 'id DESC',
+      limit: _historyLimit,
+    );
+    return rows.map((row) => row['query'] as String).toList();
+  }
+
+  Future<void> rememberSearch(BookmarkSearchMode mode, String query) async {
+    final trimmed = query.trim();
+    if (trimmed.isEmpty) return;
+    final db = await _database;
+    await db.transaction((txn) async {
+      await txn.insert('bookmark_search_history', {
+        'account_id': accountId,
+        'mode': mode.name,
+        'query': trimmed,
+        'query_key': trimmed.toLowerCase(),
+      }, conflictAlgorithm: ConflictAlgorithm.replace);
+      await txn.rawDelete(
+        '''
+        DELETE FROM bookmark_search_history
+        WHERE account_id = ? AND mode = ? AND id NOT IN (
+          SELECT id FROM bookmark_search_history
+          WHERE account_id = ? AND mode = ?
+          ORDER BY id DESC LIMIT ?
+        )
+        ''',
+        [accountId, mode.name, accountId, mode.name, _historyLimit],
+      );
+    });
+  }
+
+  Future<void> clearSearchHistory(BookmarkSearchMode mode) async {
+    final db = await _database;
+    await db.delete(
+      'bookmark_search_history',
+      where: 'account_id = ? AND mode = ?',
+      whereArgs: [accountId, mode.name],
+    );
+  }
+
+  Future<int> indexedCount(
+    BookmarkVisibility visibility, {
+    bool refresh = false,
+  }) async {
+    final db = await _database;
+    final rows = await db.rawQuery(
+      '''
+      SELECT COUNT(*) FROM bookmark_index
+      WHERE account_id = ? AND visibility = ?
+    ''',
+      [accountId, _scope(visibility, refresh)],
+    );
+    return Sqflite.firstIntValue(rows) ?? 0;
+  }
+
+  Future<Set<int>> indexedArtworkIds(
+    BookmarkVisibility visibility,
+    List<int> artworkIds,
+  ) async {
+    if (artworkIds.isEmpty) return {};
+    final db = await _database;
+    final rows = await db.query(
+      'bookmark_index',
+      columns: ['artwork_id'],
+      where:
+          'account_id = ? AND visibility = ? '
+          'AND artwork_id IN (${List.filled(artworkIds.length, '?').join(',')})',
+      whereArgs: [accountId, visibility.name, ...artworkIds],
+    );
+    return {for (final row in rows) row['artwork_id'] as int};
+  }
+
+  Future<String> createFolder(String name) async {
+    final trimmed = name.trim();
+    if (trimmed.isEmpty) throw ArgumentError.value(name, 'name');
+    final id = List.generate(
+      16,
+      (_) => _random.nextInt(256).toRadixString(16).padLeft(2, '0'),
+    ).join();
+    final db = await _database;
+    await db.rawInsert(
+      '''
+      INSERT INTO bookmark_folder (account_id, folder_id, name, position)
+      SELECT ?, ?, ?, COALESCE(MAX(position) + 1, 0)
+      FROM bookmark_folder WHERE account_id = ?
+    ''',
+      [accountId, id, trimmed, accountId],
+    );
+    return id;
+  }
+
+  Future<List<BookmarkFolder>> folders() async {
+    final db = await _database;
+    final rows = await db.query(
+      'bookmark_folder',
+      columns: ['folder_id', 'name'],
+      where: 'account_id = ?',
+      whereArgs: [accountId],
+      orderBy: 'position, folder_id',
+    );
+    return rows
+        .map(
+          (row) =>
+              (id: row['folder_id'] as String, name: row['name'] as String),
+        )
+        .toList();
+  }
+
+  Future<void> reorderFolders(List<String> orderedIds) async {
+    final db = await _database;
+    await db.transaction((txn) async {
+      final rows = await txn.query(
+        'bookmark_folder',
+        columns: ['folder_id'],
+        where: 'account_id = ?',
+        whereArgs: [accountId],
+        orderBy: 'position, folder_id',
+      );
+      final remaining = {for (final row in rows) row['folder_id'] as String};
+      final order = [...orderedIds.where(remaining.remove), ...remaining];
+      final batch = txn.batch();
+      for (final (position, id) in order.indexed) {
+        batch.update(
+          'bookmark_folder',
+          {'position': position},
+          where: 'account_id = ? AND folder_id = ?',
+          whereArgs: [accountId, id],
+        );
+      }
+      await batch.commit(noResult: true);
+    });
+  }
+
+  Future<void> addToFolder(String folderId, Iterable<int> artworkIds) async {
+    final batch = (await _database).batch();
+    for (final artworkId in artworkIds) {
+      batch.insert('bookmark_folder_item', {
+        'account_id': accountId,
+        'folder_id': folderId,
+        'artwork_id': artworkId,
+      }, conflictAlgorithm: ConflictAlgorithm.ignore);
+    }
+    await batch.commit(noResult: true);
+  }
+
+  Future<void> removeFromFolder(
+    String folderId,
+    Iterable<int> artworkIds,
+  ) async {
+    final batch = (await _database).batch();
+    for (final id in artworkIds) {
+      batch.delete(
+        'bookmark_folder_item',
+        where: 'account_id = ? AND folder_id = ? AND artwork_id = ?',
+        whereArgs: [accountId, folderId, id],
+      );
+    }
+    await batch.commit(noResult: true);
+  }
+
+  Future<List<int>> folderArtworkIds(String folderId) async {
+    final db = await _database;
+    final rows = await db.query(
+      'bookmark_folder_item',
+      columns: ['artwork_id'],
+      where: 'account_id = ? AND folder_id = ?',
+      whereArgs: [accountId, folderId],
+      orderBy: 'rowid',
+    );
+    return rows.map((row) => row['artwork_id'] as int).toList();
+  }
+
+  Future<String> exportBackup() async {
+    final db = await _database;
+    return db.transaction((txn) async {
+      final folders = await txn.query(
+        'bookmark_folder',
+        columns: ['folder_id', 'name', 'position'],
+        where: 'account_id = ?',
+        whereArgs: [accountId],
+        orderBy: 'position, folder_id',
+      );
+      final memberships = await txn.query(
+        'bookmark_folder_item',
+        columns: ['folder_id', 'artwork_id'],
+        where: 'account_id = ?',
+        whereArgs: [accountId],
+        orderBy: 'rowid',
+      );
+      final index = await txn.query(
+        'bookmark_index',
+        columns: ['visibility', 'artwork_id'],
+        where: 'account_id = ?',
+        whereArgs: [accountId],
+        orderBy: 'visibility, position',
+      );
+      final cursors = await txn.query(
+        'bookmark_cursor',
+        columns: ['visibility', 'next_url'],
+        where: 'account_id = ?',
+        whereArgs: [accountId],
+      );
+      final entriesByFolder = <String, List<int>>{};
+      for (final entry in memberships) {
+        entriesByFolder
+            .putIfAbsent(entry['folder_id'] as String, () => [])
+            .add(entry['artwork_id'] as int);
+      }
+      return jsonEncode({
+        'version': 1,
+        'accountId': accountId,
+        'folders': [
+          for (final folder in folders)
+            {
+              'id': folder['folder_id'],
+              'name': folder['name'],
+              'artworkIds': entriesByFolder[folder['folder_id']] ?? <int>[],
+            },
+        ],
+        'index': {
+          for (final visibility in BookmarkVisibility.values)
+            visibility.name: [
+              for (final entry in index)
+                if (entry['visibility'] == visibility.name) entry['artwork_id'],
+            ],
+        },
+        'cursors': {
+          for (final cursor in cursors)
+            if (cursor['visibility'] == 'public' ||
+                cursor['visibility'] == 'private')
+              cursor['visibility'] as String: cursor['next_url'],
+        },
+      });
+    });
+  }
+
+  /// Merge folders by ID. Keep the local index if one already exists.
+  Future<void> importBackup(String contents) async {
+    final backup = jsonDecode(contents);
+    if (backup is! Map<String, dynamic> ||
+        backup['version'] != 1 ||
+        backup['accountId'] != accountId ||
+        backup['folders'] is! List ||
+        backup['index'] is! Map ||
+        backup['cursors'] is! Map) {
+      throw const FormatException('Unsupported backup or wrong Pixiv account.');
+    }
+    final db = await _database;
+    await db.transaction((txn) async {
+      final batch = txn.batch();
+      for (final folder in backup['folders'] as List) {
+        if (folder is! Map ||
+            folder['id'] is! String ||
+            (folder['id'] as String).isEmpty ||
+            folder['name'] is! String ||
+            (folder['name'] as String).trim().isEmpty) {
+          throw const FormatException('Invalid folder in backup.');
+        }
+        final id = folder['id'] as String;
+        batch.rawInsert(
+          '''
+          INSERT OR IGNORE INTO bookmark_folder
+            (account_id, folder_id, name, position)
+          SELECT ?, ?, ?, COALESCE(MAX(position) + 1, 0)
+          FROM bookmark_folder WHERE account_id = ?
+        ''',
+          [accountId, id, folder['name'], accountId],
+        );
+        for (final artworkId in _backupIds(folder['artworkIds'])) {
+          batch.insert('bookmark_folder_item', {
+            'account_id': accountId,
+            'folder_id': id,
+            'artwork_id': artworkId,
+          }, conflictAlgorithm: ConflictAlgorithm.ignore);
+        }
+      }
+      final cursors = backup['cursors'] as Map;
+      for (final visibility in BookmarkVisibility.values) {
+        final ids = _backupIds((backup['index'] as Map)[visibility.name]);
+        if (!cursors.containsKey(visibility.name) ||
+            await _cursorRow(txn, visibility) != null)
+          continue;
+        final nextUrl = cursors[visibility.name];
+        if (nextUrl != null && !_validBackupCursor(nextUrl, visibility)) {
+          throw const FormatException('Invalid bookmark cursor in backup.');
+        }
+        var position = 0;
+        for (final id in ids) {
+          batch.insert('bookmark_index', {
+            'account_id': accountId,
+            'visibility': visibility.name,
+            'artwork_id': id,
+            'position': position++,
+          });
+        }
+        batch.insert('bookmark_cursor', {
+          'account_id': accountId,
+          'visibility': visibility.name,
+          'next_url': nextUrl,
+          'position': position,
+        });
+      }
+      await batch.commit(noResult: true);
+    });
+  }
+
+  Set<int> _backupIds(Object? input) {
+    if (input is! List || input.any((id) => id is! int || id <= 0)) {
+      throw const FormatException('Invalid artwork IDs in backup.');
+    }
+    return input.cast<int>().toSet();
+  }
+
+  bool _validBackupCursor(Object input, BookmarkVisibility visibility) {
+    final uri = input is String ? Uri.tryParse(input) : null;
+    return uri != null &&
+        uri.scheme == 'https' &&
+        uri.authority == 'app-api.pixiv.net' &&
+        uri.path == '/v1/user/bookmarks/illust' &&
+        uri.queryParameters['user_id'] == accountId.toString() &&
+        uri.queryParameters['restrict'] == visibility.name;
+  }
+}

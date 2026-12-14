@@ -1,0 +1,981 @@
+import 'dart:convert';
+
+import 'package:dio/dio.dart';
+import 'package:flutter_cache_manager_dio/flutter_cache_manager_dio.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_test/flutter_test.dart' hide Tags;
+import 'package:material_ui/material_ui.dart' as pixez_ui;
+import 'package:pixez/component/illust_card.dart';
+import 'package:pixez/component/feed_progress.dart';
+import 'package:pixez/page/search/search_order.dart';
+import 'package:pixez/page/search/tag_query.dart';
+import 'package:pixez/page/hello/recom/home_topics.dart';
+import 'package:pixez/main.dart';
+import 'package:pixez/models/illust.dart';
+import 'package:pixez/models/illust_persist.dart';
+import 'package:pixez/page/hello/recom/home_recommendations.dart';
+import 'package:pixez/models/recommend.dart';
+import 'package:pixez/page/picture/illust_page_navigation.dart';
+import 'package:pixez/page/user/bookmark/bookmark_library_page.dart';
+import 'package:pixez/page/user/bookmark/bookmark_library_store.dart';
+import 'package:pixez/page/user/works/works_page.dart';
+import 'package:pixez/src/generated/i18n/app_localizations.dart';
+import 'package:sqflite_common_ffi/sqflite_ffi.dart';
+import 'package:waterfall_flow/waterfall_flow.dart';
+
+void main() {
+  late String temporaryPath;
+  setUpAll(() async {
+    sqfliteFfiInit();
+    databaseFactory = databaseFactoryFfi;
+    final root = await databaseFactory.getDatabasesPath();
+    temporaryPath =
+        '$root/pixez-library-test-${DateTime.now().microsecondsSinceEpoch}';
+    await databaseFactory.setDatabasesPath(temporaryPath);
+  });
+  tearDownAll(() async {
+    final path = '$temporaryPath/bookmark_library.db';
+    final database = await databaseFactory.openDatabase(path);
+    await database.close();
+    await databaseFactory.deleteDatabase(path);
+  });
+
+  test(
+    'topic aliases form a single group and affect ranking without filtering',
+    () {
+      final all = TagQuery.parse('gbc GirlsBandCry 夜景');
+      final any = TagQuery.parse('GBC OR 夜景');
+      expect(all.terms, ['gbc', '夜景']);
+      expect(all.pixiv, contains('GirlsBandCry'));
+      expect(all.pixiv, endsWith(' ) 夜景'));
+      expect(any.pixiv, contains(' OR 夜景 )'));
+      expect(aliasSuggestions('gb'), contains('ガールズバンドクライ'));
+      final series = _artwork(30)
+        ..isBookmarked = false
+        ..tags = [Tags(name: 'Girls Band Cry')];
+      final both = _artwork(31)
+        ..isBookmarked = false
+        ..tags = [Tags(name: 'ガルクラ'), Tags(name: '夜景')];
+      final other = _artwork(32)..isBookmarked = false;
+      expect(any.matches(series), isTrue);
+      expect(all.matches(series), isFalse);
+      expect(all.matches(both), isTrue);
+      expect(HomeInterests(topics: all).rank([other, series, both], {}, 3), [
+        both,
+        other,
+        series,
+      ]);
+      expect(TagQuery.parse(any.display).mode, TagMode.any);
+      expect(
+        orderSearchPage([other, series], 'gbc', SearchOrder.relevance).first,
+        series,
+      );
+    },
+  );
+
+  test('bookmark search supports aliases and both multi-tag modes', () async {
+    final store = BookmarkLibraryStore(210);
+    await store.savePage(
+      visibility: BookmarkVisibility.public,
+      requestedUrl: null,
+      nextUrl: null,
+      artworks: [
+        _artwork(11)..tags = [Tags(name: 'GirlsBandCry')],
+        _artwork(12)..tags = [Tags(name: '夜景')],
+        _artwork(13)..tags = [Tags(name: 'ガールズバンドクライ'), Tags(name: '夜景')],
+        _artwork(14)..tags = [Tags(name: 'other')],
+      ],
+    );
+    expect(await store.searchArtworkIds('gbc'), [11, 13]);
+    expect(await store.searchArtworkIds('gbc 夜景'), [13]);
+    expect(await store.searchArtworkIds('gbc OR 夜景'), [11, 12, 13]);
+    expect(await store.suggestTags('gbc'), contains('GirlsBandCry'));
+    expect(await store.suggestTags('gb'), contains('ガールズバンドクライ'));
+  });
+
+  testWidgets('home topic sheet completes tags and returns the selected mode', (
+    tester,
+  ) async {
+    TagQuery? result;
+    await tester.pumpWidget(
+      _navigationApp(
+        pixez_ui.Scaffold(
+          body: pixez_ui.Builder(
+            builder: (context) => pixez_ui.TextButton(
+              onPressed: () async {
+                result = await pixez_ui.showModalBottomSheet<TagQuery>(
+                  context: context,
+                  isScrollControlled: true,
+                  builder: (_) =>
+                      const HomeTopics(initial: TagQuery([], TagMode.all)),
+                );
+              },
+              child: const pixez_ui.Text('open'),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.tap(find.text('open'));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byType(pixez_ui.TextField), 'gb');
+    await tester.pump();
+    await tester.tap(find.text('ガールズバンドクライ'));
+    await tester.pump();
+    final field = tester.widget<pixez_ui.TextField>(
+      find.byType(pixez_ui.TextField),
+    );
+    expect(field.controller!.text, 'ガールズバンドクライ ');
+    await tester.enterText(find.byType(pixez_ui.TextField), 'ガールズバンドクライ 夜景 ');
+    await tester.pump();
+    await tester.tap(find.text('任一匹配 OR'));
+    await tester.pump();
+    await tester.tap(find.text('应用并刷新'));
+    await tester.pumpAndSettle();
+    expect(result!.mode, TagMode.any);
+    expect(result!.terms, ['ガールズバンドクライ', '夜景']);
+  });
+
+  test(
+    'home ranks bookmarks above views and avoids duplicates and author runs',
+    () {
+      final profile = HomeInterests()
+        ..add([
+          (id: 100, author: 7, tags: ['sea']),
+        ], bookmarks: true)
+        ..add([
+          (id: 101, author: 8, tags: ['winter']),
+        ], bookmarks: false);
+      Illusts candidate(int id, int author, String tag) => _artwork(id)
+        ..isBookmarked = false
+        ..user.id = author
+        ..tags = [Tags(name: tag)];
+      final savedMatch = candidate(1, 7, 'Sea');
+      final second = candidate(2, 7, 'sea');
+      final viewedMatch = candidate(3, 8, 'winter');
+      final unrelated = candidate(4, 9, 'sky');
+      final ranked = profile.rank(
+        [
+          unrelated,
+          viewedMatch,
+          savedMatch,
+          second,
+          savedMatch,
+          candidate(100, 7, 'sea'),
+          candidate(101, 8, 'winter'),
+          candidate(9, 7, 'sea'),
+          _artwork(10),
+        ],
+        {9},
+        12,
+      );
+      expect(ranked.map((item) => item.id), [1, 3, 2, 4, 101]);
+      expect(profile.rank([unrelated, savedMatch], {}, 1), [savedMatch]);
+    },
+  );
+
+  test(
+    'home upgrades existing history and isolates new views by account',
+    () async {
+      final path = '$temporaryPath/illustpersist.db';
+      final legacy = await databaseFactory.openDatabase(
+        path,
+        options: OpenDatabaseOptions(
+          version: 2,
+          onCreate: (db, _) async {
+            await db.execute(
+              'CREATE TABLE illustpersist (id INTEGER PRIMARY KEY, illust_id INTEGER, user_id INTEGER, picture_url TEXT, title TEXT, user_name TEXT, time INTEGER)',
+            );
+            await db.insert('illustpersist', {
+              'illust_id': 1,
+              'user_id': 22,
+              'time': 1,
+              'picture_url': '',
+            });
+          },
+        ),
+      );
+      await legacy.close();
+      final history = IllustPersistProvider();
+      await history.open();
+      await history.insert(
+        IllustPersist(
+          illustId: 2,
+          userId: 33,
+          pictureUrl: '',
+          time: 2,
+          title: '',
+          userName: '',
+        ),
+        viewer: 45,
+        tags: ['sea', 'blue'],
+      );
+      final views = await history.recentViews(45, includeLegacy: true);
+      expect(views.map((view) => view.id), [2, 1]);
+      expect(views.first.tags, ['sea', 'blue']);
+      expect(await history.recentViews(46, includeLegacy: false), isEmpty);
+      await history.deleteAll();
+      expect(await history.recentViews(45, includeLegacy: true), isEmpty);
+      await history.close();
+      await databaseFactory.deleteDatabase(path);
+    },
+  );
+
+  test('native search ranks coverage, exact translations and bookmarks', () {
+    expect(normalizeSearch('  sea　 blue  '), 'sea blue');
+    final partial = _artwork(1)
+      ..tags = [Tags(name: 'seaside')]
+      ..totalBookmarks = 1000;
+    final exact = _artwork(2)..tags = [Tags(name: '海', translatedName: 'Sea')];
+    final both = _artwork(3)
+      ..title = 'blue sky'
+      ..tags = [Tags(name: 'sea')];
+    final page = [partial, exact, both];
+    expect(orderSearchPage(page, 'sea blue', SearchOrder.relevance), [
+      both,
+      exact,
+      partial,
+    ]);
+    expect(
+      orderSearchPage(page, 'sea blue', SearchOrder.bookmarks).first,
+      partial,
+    );
+    expect(orderSearchPage(page, 'sea blue', SearchOrder.original), [
+      partial,
+      exact,
+      both,
+    ]);
+  });
+
+  testWidgets('feed progress jumps while hidden and fades after dragging', (
+    tester,
+  ) async {
+    final controller = pixez_ui.ScrollController();
+    addTearDown(controller.dispose);
+    await tester.pumpWidget(
+      _navigationApp(
+        pixez_ui.Scaffold(
+          body: FeedProgress(
+            controller: controller,
+            child: pixez_ui.ListView.builder(
+              controller: controller,
+              itemCount: 100,
+              itemExtent: 100,
+              itemBuilder: (_, index) => pixez_ui.Text('Item $index'),
+            ),
+          ),
+        ),
+      ),
+    );
+    final zone = find.byKey(const pixez_ui.ValueKey('feed-tap-zone'));
+    final handle = find.byKey(const pixez_ui.ValueKey('feed-handle'));
+    await tester.tapAt(tester.getCenter(zone));
+    await tester.pumpAndSettle();
+    expect(
+      controller.offset,
+      closeTo(controller.position.maxScrollExtent / 2, 1),
+    );
+    final before = controller.offset;
+    await tester.drag(handle, const pixez_ui.Offset(0, 100));
+    await tester.pump();
+    expect(controller.offset, greaterThan(before));
+    await tester.pump(const Duration(milliseconds: 600));
+    await tester.pump(const Duration(milliseconds: 250));
+    expect(handle.hitTestable(), findsNothing);
+    await tester.tapAt(tester.getTopLeft(zone) + const pixez_ui.Offset(15, 12));
+    await tester.pumpAndSettle();
+    expect(controller.offset, 0);
+    await tester.pumpWidget(const pixez_ui.SizedBox());
+  });
+
+  testWidgets(
+    'left edge jumps by tap even when the 160-page handle is hidden',
+    (tester) async {
+      await tester.binding.setSurfaceSize(const pixez_ui.Size(393, 800));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      final artwork = _artwork(900)
+        ..pageCount = 160
+        ..metaPages = List.generate(160, (_) => MetaPages(imageUrls: null));
+      final controller = pixez_ui.ScrollController(keepScrollOffset: false);
+      final view = pixez_ui.GlobalKey<IllustPaginatedViewState>();
+      final builtPages = <int>{};
+      var artworkTaps = 0;
+      await tester.pumpWidget(
+        _navigationApp(
+          pixez_ui.Scaffold(
+            appBar: pixez_ui.AppBar(
+              actions: [
+                pixez_ui.IconButton(
+                  icon: const pixez_ui.Icon(pixez_ui.Icons.grid_view_outlined),
+                  onPressed: () => view.currentState!.showThumbnails(),
+                ),
+              ],
+            ),
+            body: IllustPaginatedView(
+              key: view,
+              illust: artwork,
+              controller: controller,
+              pageBuilder: (context, index) {
+                builtPages.add(index);
+                return pixez_ui.InkWell(
+                  onTap: () => artworkTaps++,
+                  child: pixez_ui.SizedBox(
+                    height: (340 + (index % 4) * 120).toDouble(),
+                    child: pixez_ui.Text('作品页 ${index + 1}'),
+                  ),
+                );
+              },
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      final handle = find.byKey(const pixez_ui.ValueKey('illust-page-handle'));
+      final fade = find.ancestor(
+        of: handle,
+        matching: find.byType(pixez_ui.AnimatedOpacity),
+      );
+      expect(tester.widget<pixez_ui.AnimatedOpacity>(fade).opacity, 0);
+      expect(handle.hitTestable(), findsNothing);
+
+      controller.jumpTo(80);
+      await tester.pump();
+      await tester.pumpAndSettle();
+      expect(tester.widget<pixez_ui.AnimatedOpacity>(fade).opacity, 1);
+      expect(tester.getCenter(handle).dx, lessThan(36));
+      final line = find.descendant(
+        of: handle,
+        matching: find.byWidgetPredicate(
+          (widget) =>
+              widget is pixez_ui.Container &&
+              widget.decoration is pixez_ui.BoxDecoration &&
+              (widget.decoration as pixez_ui.BoxDecoration).gradient != null,
+        ),
+      );
+      expect(tester.getSize(line).height, 40);
+      final gradient =
+          (tester.widget<pixez_ui.Container>(line).decoration
+                  as pixez_ui.BoxDecoration)
+              .gradient!;
+      expect(gradient.colors.first.a, 0);
+      expect(gradient.colors.last.a, 0);
+
+      final travel =
+          tester.getSize(find.byType(IllustPaginatedView)).height -
+          56 -
+          54 -
+          48;
+      final gesture = await tester.startGesture(tester.getCenter(handle));
+      await gesture.moveBy(pixez_ui.Offset(0, travel * 129 / 159));
+      await tester.pump(const Duration(milliseconds: 800));
+      expect(tester.widget<pixez_ui.AnimatedOpacity>(fade).opacity, 1);
+      await gesture.up();
+      await tester.pumpAndSettle();
+      expect(find.text('作品页 130'), findsOneWidget);
+      expect(builtPages.length, lessThan(20));
+      await tester.pump(const Duration(milliseconds: 800));
+      await tester.pumpAndSettle();
+      expect(tester.widget<pixez_ui.AnimatedOpacity>(fade).opacity, 0);
+      expect(handle.hitTestable(), findsNothing);
+      await tester.drag(
+        find.byType(pixez_ui.CustomScrollView),
+        const pixez_ui.Offset(0, 500),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('作品页 129'), findsOneWidget);
+
+      await tester.tap(find.byIcon(pixez_ui.Icons.grid_view_outlined));
+      await tester.pumpAndSettle();
+      final grid = tester.widget<pixez_ui.GridView>(
+        find.byType(pixez_ui.GridView),
+      );
+      final columns =
+          grid.gridDelegate
+              as pixez_ui.SliverGridDelegateWithFixedCrossAxisCount;
+      expect(columns.crossAxisCount, 3);
+      await tester.tap(find.text('7'));
+      await tester.pumpAndSettle();
+      expect(find.text('作品页 7'), findsOneWidget);
+
+      await tester.pump(const Duration(milliseconds: 800));
+      await tester.pumpAndSettle();
+      expect(tester.widget<pixez_ui.AnimatedOpacity>(fade).opacity, 0);
+      final zone = tester.getRect(
+        find.byKey(const pixez_ui.ValueKey('illust-page-tap-zone')),
+      );
+      await tester.tapAt(
+        pixez_ui.Offset(
+          zone.center.dx,
+          zone.top + 24 + (zone.height - 48) * 89 / 159,
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('作品页 90'), findsOneWidget);
+      expect(artworkTaps, 0);
+
+      await tester.pump(const Duration(milliseconds: 800));
+      await tester.pumpAndSettle();
+      final offsetBeforeScroll = controller.offset;
+      await tester.dragFrom(
+        pixez_ui.Offset(zone.center.dx, zone.top + 140),
+        const pixez_ui.Offset(0, -110),
+      );
+      await tester.pumpAndSettle();
+      expect(controller.offset, greaterThan(offsetBeforeScroll));
+      expect(artworkTaps, 0);
+      await tester.tapAt(pixez_ui.Offset(110, zone.top + 140));
+      await tester.pumpAndSettle();
+      expect(artworkTaps, 1);
+      expect(tester.takeException(), isNull);
+      await tester.pumpWidget(const pixez_ui.SizedBox());
+      controller.dispose();
+    },
+  );
+
+  testWidgets(
+    'author jumps use the API page size and keep the previous page on an empty result',
+    (tester) async {
+      final previous = muteStore.banAIIllust;
+      muteStore.banAIIllust = true;
+      addTearDown(() => muteStore.banAIIllust = previous);
+      final offsets = <int>[];
+      await tester.pumpWidget(
+        _navigationApp(
+          AuthorWorksPages(
+            workType: 'illust',
+            totalWorks: 400,
+            loadPage: (offset) async {
+              offsets.add(offset);
+              return Recommend(
+                illusts: offset > 400
+                    ? []
+                    : [_artwork(offset + 1)..illustAIType = 2],
+                nextUrl: offset > 400
+                    ? null
+                    : 'https://app-api.pixiv.net/v1/user/illusts?offset=${offset + 25}',
+              );
+            },
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      await tester.enterText(find.byType(pixez_ui.TextField), '12');
+      await tester.pump();
+      await tester.tap(find.text('跳转'));
+      await tester.pumpAndSettle();
+      expect(offsets, [0, 275]);
+      expect(find.text('第 12 页'), findsOneWidget);
+      await tester.tap(find.byTooltip('上一页'));
+      await tester.pumpAndSettle();
+      expect(offsets.last, 250);
+      await tester.tap(find.text('第 11 页'));
+      await tester.pumpAndSettle();
+      await tester.enterText(find.byType(pixez_ui.TextField), '99');
+      await tester.pump();
+      await tester.tap(find.text('跳转'));
+      await tester.pumpAndSettle();
+      expect(offsets.last, 2450);
+      expect(find.text('第 11 页'), findsOneWidget);
+      expect(find.text('这一页没有作品，请尝试较小的页码。'), findsOneWidget);
+    },
+  );
+
+  test(
+    'backup restores order and folders; refresh promotes only on completion',
+    () async {
+      const visibility = BookmarkVisibility.public;
+      final store = BookmarkLibraryStore(123);
+      final ids = List<int>.generate(12000, (index) => 20000 - index);
+      await store.importBackup(
+        jsonEncode({
+          'version': 1,
+          'accountId': 123,
+          'folders': [
+            {
+              'id': 'folder-1',
+              'name': '旧收藏',
+              'artworkIds': [20000, 19000],
+            },
+          ],
+          'index': {
+            'public': ids,
+            'private': [777],
+          },
+          'cursors': {'public': null, 'private': null},
+        }),
+      );
+      expect(await store.indexedCount(visibility), 12000);
+      expect(await store.artworkIds(visibility, offset: 5999, limit: 3), [
+        14001,
+        14000,
+        13999,
+      ]);
+      expect(await store.folderArtworkIds('folder-1'), [20000, 19000]);
+
+      expect(
+        await store.savePage(
+          visibility: visibility,
+          requestedUrl: null,
+          nextUrl: 'second-page',
+          artworks: [_artwork(24000)],
+          refresh: true,
+        ),
+        isTrue,
+      );
+      expect(await store.artworkIds(visibility, limit: 1), [20000]);
+      expect(
+        (await store.cursor(visibility, refresh: true)).nextUrl,
+        'second-page',
+      );
+      expect(
+        await store.savePage(
+          visibility: visibility,
+          requestedUrl: 'second-page',
+          nextUrl: null,
+          artworks: [_artwork(24000), _artwork(23000)],
+          refresh: true,
+        ),
+        isTrue,
+      );
+
+      expect(await store.artworkIds(visibility), [24000, 23000]);
+      expect(await store.artworkIds(BookmarkVisibility.private), [777]);
+      expect(await store.folderArtworkIds('folder-1'), [20000, 19000]);
+      expect(
+        (await store.cachedArtworks([23000]))[23000]?.title,
+        'Artwork 23000',
+      );
+      final backup =
+          jsonDecode(await store.exportBackup()) as Map<String, dynamic>;
+      expect(backup['index']['public'], [24000, 23000]);
+      expect(backup['cursors'], {'public': null, 'private': null});
+      expect(backup['folders'][0]['artworkIds'], [20000, 19000]);
+      expect(await BookmarkLibraryStore(124).artworkIds(visibility), isEmpty);
+    },
+  );
+
+  test(
+    'new bookmarks precede a partial index without resetting its cursor',
+    () async {
+      final store = BookmarkLibraryStore(125);
+      const scope = BookmarkVisibility.public;
+      await store.savePage(
+        visibility: scope,
+        requestedUrl: null,
+        nextUrl: 'older',
+        artworks: [_artwork(30), _artwork(29)],
+      );
+      await store.prependArtworks(scope, [
+        _artwork(32),
+        _artwork(31),
+        _artwork(30),
+      ]);
+      expect((await store.cursor(scope)).nextUrl, 'older');
+      await store.savePage(
+        visibility: scope,
+        requestedUrl: 'older',
+        nextUrl: null,
+        artworks: [_artwork(29), _artwork(28)],
+      );
+      expect(await store.artworkIds(scope), [32, 31, 30, 29, 28]);
+      expect((await store.cursor(scope)).complete, isTrue);
+    },
+  );
+
+  test('manual folder order persists and restores from a backup', () async {
+    final store = BookmarkLibraryStore(127);
+    final first = await store.createFolder('甲');
+    final second = await store.createFolder('乙');
+    final third = await store.createFolder('丙');
+    await store.addToFolder(first, [555]);
+    await store.reorderFolders([third, first, second]);
+    expect(
+      (await BookmarkLibraryStore(127).folders()).map((folder) => folder.name),
+      ['丙', '甲', '乙'],
+    );
+
+    final backup =
+        jsonDecode(await store.exportBackup()) as Map<String, dynamic>;
+    final restored = BookmarkLibraryStore(128);
+    await restored.importBackup(jsonEncode({...backup, 'accountId': 128}));
+    expect((await restored.folders()).map((folder) => folder.name), [
+      '丙',
+      '甲',
+      '乙',
+    ]);
+    expect(await restored.folderArtworkIds(first), [555]);
+  });
+
+  test(
+    'bookmark search separates artwork and author matches and backfills tags',
+    () async {
+      const account = 129;
+      final store = BookmarkLibraryStore(account);
+      final first = _artwork(800101)
+        ..title = '雪夜'
+        ..user.id = 81
+        ..user.name = 'MiZu'
+        ..user.account = 'mizu_pixiv'
+        ..tags = [Tags(name: '冬景', translatedName: '冬天')];
+      final second = _artwork(800102)
+        ..title = '私密雪夜'
+        ..user.id = 82
+        ..user.name = '雪人'
+        ..tags = [Tags(name: '冬景限定')];
+      final third = _artwork(800103)..user = first.user;
+      await store.savePage(
+        visibility: BookmarkVisibility.public,
+        requestedUrl: null,
+        nextUrl: null,
+        artworks: [first, third],
+      );
+      await store.savePage(
+        visibility: BookmarkVisibility.private,
+        requestedUrl: null,
+        nextUrl: null,
+        artworks: [second],
+      );
+      final folder = await store.createFolder('冬天');
+      await store.addToFolder(folder, [first.id]);
+      final db = await databaseFactory.openDatabase(
+        '$temporaryPath/bookmark_library.db',
+      );
+      await db.update(
+        'bookmark_index',
+        {
+          'search_text': '雪夜\nmizu\nmizu_pixiv\n冬景\n冬天',
+          'author_id': null,
+          'author_text': null,
+          'tag_labels': null,
+        },
+        where: 'account_id = ? AND artwork_id = ?',
+        whereArgs: [account, first.id],
+      );
+
+      expect((await store.searchArtworkIds('雪夜')).toSet(), {
+        first.id,
+        second.id,
+      });
+      expect(await store.searchArtworkIds('mizu'), isEmpty);
+      expect(await store.searchArtworkIds('冬天'), [first.id]);
+      expect(
+        await store.searchArtworkIds('冬景'),
+        unorderedEquals([first.id, second.id]),
+      );
+      expect(await store.searchArtworkIds('雪夜', folderId: folder), [first.id]);
+      const mizu = (id: 81, name: 'MiZu', account: 'mizu_pixiv');
+      expect(await store.searchAuthors('@mizu_pixiv'), [mizu]);
+      expect(await store.searchAuthors('mizu'), [mizu]);
+      expect(await store.searchAuthors('https://www.pixiv.net/en/users/81'), [
+        mizu,
+      ]);
+      expect(await store.searchAuthors('雪夜'), isEmpty);
+      expect(await store.searchAuthors('82', folderId: folder), isEmpty);
+      expect(await store.authorArtworkIds(81), [first.id, third.id]);
+      expect(await store.authorArtworkIds(81, folderId: folder), [first.id]);
+      expect(await store.suggestTags('冬景'), ['冬景', '冬景限定']);
+      expect(await store.suggestTags('雪夜 冬', folderId: folder), ['冬天', '冬景']);
+      expect(await store.suggestTags('雪'), isEmpty);
+      expect(
+        await store.searchArtworkIds(
+          'https://www.pixiv.net/en/artworks/800102?foo=bar',
+        ),
+        [second.id],
+      );
+      expect(await store.searchArtworkIds('800102', folderId: folder), isEmpty);
+      expect(
+        await store.searchArtworkIds(
+          'pixiv.net/member_illust.php?mode=medium&illust_id=800101',
+        ),
+        [first.id],
+      );
+      expect(await BookmarkLibraryStore(130).searchArtworkIds('雪夜'), isEmpty);
+      expect(await BookmarkLibraryStore(130).suggestTags('冬'), isEmpty);
+    },
+  );
+
+  test('search history persists per account and per search mode', () async {
+    final store = BookmarkLibraryStore(131);
+    const artwork = BookmarkSearchMode.artworks;
+    const author = BookmarkSearchMode.authors;
+    await store.rememberSearch(artwork, ' 雪景 ');
+    await store.rememberSearch(artwork, '冬天');
+    await store.rememberSearch(artwork, '雪景');
+    await store.rememberSearch(author, '雪人');
+    expect(await BookmarkLibraryStore(131).searchHistory(artwork), [
+      '雪景',
+      '冬天',
+    ]);
+    expect(await store.searchHistory(author), ['雪人']);
+    expect(await BookmarkLibraryStore(132).searchHistory(artwork), isEmpty);
+    await store.clearSearchHistory(artwork);
+    expect(await store.searchHistory(artwork), isEmpty);
+    expect(await store.searchHistory(author), ['雪人']);
+  });
+
+  testWidgets('PixEz library supports range shuffle, search and folders', (
+    tester,
+  ) async {
+    const scope = BookmarkVisibility.public;
+    final store = BookmarkLibraryStore(126);
+    const pathChannel = MethodChannel('plugins.flutter.io/path_provider');
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(pathChannel, (_) async => temporaryPath);
+    addTearDown(() => messenger.setMockMethodCallHandler(pathChannel, null));
+    final dio = Dio();
+    dio.interceptors.add(
+      InterceptorsWrapper(
+        onRequest: (options, handler) =>
+            handler.reject(DioException(requestOptions: options)),
+      ),
+    );
+    DioCacheManager.initialize(dio);
+    await tester.binding.setSurfaceSize(const pixez_ui.Size(393, 800));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    await tester.runAsync(() async {
+      final tall = _artwork(555)
+        ..height = 260
+        ..user.name = 'MiZu'
+        ..user.account = 'mizu_pixiv'
+        ..tags = [Tags(name: '冬景')];
+      tall.width = 100;
+      final url = 'https://example.com/collection-test.png';
+      tall.imageUrls = ImageUrls(squareMedium: url, medium: url, large: url);
+      await store.savePage(
+        visibility: scope,
+        requestedUrl: null,
+        nextUrl: null,
+        artworks: [
+          tall,
+          _artwork(556)
+            ..imageUrls = tall.imageUrls
+            ..user = tall.user
+            ..tags = tall.tags,
+          for (final id in [557, 558])
+            _artwork(id)
+              ..imageUrls = tall.imageUrls
+              ..user.id = id,
+        ],
+      );
+      await tester.pumpWidget(
+        pixez_ui.MaterialApp(
+          theme: pixez_ui.ThemeData(
+            useMaterial3: true,
+            splashFactory: pixez_ui.InkRipple.splashFactory,
+          ),
+          locale: const pixez_ui.Locale('zh'),
+          localizationsDelegates: [
+            AppLocalizations.delegate,
+            ...pixez_ui.GlobalMaterialLocalizations.delegates,
+          ],
+          supportedLocales: AppLocalizations.supportedLocales,
+          home: const BookmarkLibraryPage(accountId: 126, visibility: scope),
+        ),
+      );
+      await _waitFor(tester, find.byType(IllustCard));
+    });
+    expect(find.byType(WaterfallFlow), findsOneWidget);
+    expect(tester.takeException(), isNull);
+
+    final firstCard = find.byType(IllustCard).first;
+    List<int> visibleIds() => tester
+        .widget<IllustCard>(firstCard)
+        .iStores!
+        .map((store) => store.illusts!.id)
+        .toList();
+    expect(visibleIds(), [555, 556, 557, 558]);
+
+    await tester.tap(find.text('范围打乱'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 350));
+    final fields = find.byType(pixez_ui.TextFormField);
+    final shuffle = find.widgetWithText(pixez_ui.TextButton, '打乱此范围');
+    await tester.enterText(fields.first, '4');
+    await tester.enterText(fields.last, '3');
+    await tester.pump();
+    expect(tester.widget<pixez_ui.TextButton>(shuffle).onPressed, isNull);
+    await tester.enterText(fields.first, '2');
+    await tester.pump();
+    expect(tester.widget<pixez_ui.TextButton>(shuffle).onPressed, isNotNull);
+    await tester.runAsync(() async {
+      await tester.tap(shuffle);
+      await _waitFor(tester, find.byKey(const pixez_ui.ValueKey(556)));
+    });
+    await tester.pump(const Duration(milliseconds: 350));
+    expect(visibleIds(), unorderedEquals([556, 557]));
+    expect(find.text('原顺序第 2–3 条 · 2 件'), findsOneWidget);
+    expect(find.text('1–2 / 2'), findsOneWidget);
+    await tester.runAsync(() async {
+      await tester.tap(find.text('恢复顺序'));
+      await _waitFor(tester, find.byKey(const pixez_ui.ValueKey(555)));
+    });
+    expect(visibleIds(), [555, 556, 557, 558]);
+
+    await tester.tap(find.byTooltip('搜索收藏'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 350));
+    await tester.enterText(find.byType(pixez_ui.TextField), 'artwork 555');
+    await tester.runAsync(() async {
+      await tester.testTextInput.receiveAction(TextInputAction.search);
+      await _waitFor(tester, find.text('1 条结果'));
+    });
+    expect(find.text('全部收藏（含私密）'), findsOneWidget);
+    final tag = find.widgetWithText(pixez_ui.ActionChip, '冬景');
+    await tester.enterText(find.byType(pixez_ui.TextField), '冬');
+    await tester.runAsync(() async {
+      await _waitFor(tester, tag);
+      await tester.tap(tag);
+      await _waitFor(tester, find.byKey(const pixez_ui.ValueKey(556)));
+    });
+    expect(visibleIds(), [555, 556]);
+    expect(tag, findsNothing);
+    await tester.runAsync(() async {
+      await tester.tap(find.widgetWithText(pixez_ui.TextButton, '打乱结果'));
+      await _waitFor(tester, find.byKey(const pixez_ui.ValueKey(556)));
+    });
+    expect(visibleIds(), unorderedEquals([555, 556]));
+    expect(find.text('恢复顺序'), findsOneWidget);
+    await tester.tap(find.byTooltip('清空搜索'));
+    await tester.pump();
+    expect(find.widgetWithText(pixez_ui.ListTile, '冬景'), findsOneWidget);
+    await tester.tap(find.text('作者'));
+    await tester.pump();
+    expect(find.widgetWithText(pixez_ui.ListTile, '冬景'), findsNothing);
+    await tester.enterText(find.byType(pixez_ui.TextField), '@mizu_pixiv');
+    await tester.runAsync(() async {
+      await tester.testTextInput.receiveAction(TextInputAction.search);
+      await _waitFor(tester, find.text('1 位作者'));
+      await tester.tap(find.text('MiZu'));
+      await _waitFor(tester, find.byKey(const pixez_ui.ValueKey(556)));
+    });
+    await tester.pump(const Duration(seconds: 1));
+    await tester.pump();
+    expect(visibleIds(), [555, 556]);
+    expect(find.text('打乱结果'), findsOneWidget);
+    final authorBar = find.widgetWithText(pixez_ui.AppBar, 'MiZu');
+    expect(
+      find.descendant(of: authorBar, matching: find.byTooltip('作者主页')),
+      findsOneWidget,
+    );
+    await tester.tap(
+      find.descendant(
+        of: authorBar,
+        matching: find.byType(pixez_ui.BackButton),
+      ),
+    );
+    await tester.pump();
+    await tester.pump(const Duration(seconds: 1));
+    await tester.pump();
+    expect(find.text('1 位作者'), findsOneWidget);
+    await tester.tap(find.byTooltip('清空搜索'));
+    await tester.pump();
+    expect(
+      find.widgetWithText(pixez_ui.ListTile, '@mizu_pixiv'),
+      findsOneWidget,
+    );
+
+    final searchBar = find.ancestor(
+      of: find.byType(pixez_ui.TextField),
+      matching: find.byType(pixez_ui.AppBar),
+    );
+    await tester.tap(
+      find.descendant(
+        of: searchBar,
+        matching: find.byType(pixez_ui.BackButton),
+      ),
+    );
+    await tester.pump();
+    await tester.pump(const Duration(seconds: 1));
+    await tester.pump();
+    await tester.tap(find.byTooltip('新建收藏夹'));
+    await tester.pump(const Duration(milliseconds: 300));
+    await tester.enterText(find.byType(pixez_ui.TextField), '测试收藏夹');
+    await tester.pump();
+    await tester.runAsync(() async {
+      await tester.tap(find.text('新建'));
+      await _waitFor(tester, find.text('测试收藏夹'));
+      expect((await store.folders()).single.name, '测试收藏夹');
+    });
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(tester.takeException(), isNull);
+
+    await tester.runAsync(() async {
+      await store.createFolder('第二个收藏夹');
+      await tester.tap(find.text('收藏夹'));
+      await _waitFor(tester, find.text('调整收藏夹顺序'));
+    });
+    await tester.pumpAndSettle();
+    await tester.runAsync(() async {
+      await tester.tap(find.text('调整收藏夹顺序'));
+      await _waitFor(tester, find.byType(pixez_ui.ReorderableListView));
+    });
+    await tester.pumpAndSettle();
+    final list = tester.widget<pixez_ui.ReorderableListView>(
+      find.byType(pixez_ui.ReorderableListView),
+    );
+    expect(find.byIcon(pixez_ui.Icons.drag_handle), findsNWidgets(2));
+    list.onReorderItem!(1, 0);
+    await tester.pump();
+    await tester.runAsync(() async {
+      await tester.tap(find.text('保存'));
+      await _waitFor(tester, find.text('测试收藏夹'));
+      expect((await store.folders()).first.name, '第二个收藏夹');
+    });
+    expect(tester.takeException(), isNull);
+  });
+}
+
+pixez_ui.MaterialApp _navigationApp(pixez_ui.Widget home) =>
+    pixez_ui.MaterialApp(
+      theme: pixez_ui.ThemeData(
+        splashFactory: pixez_ui.InkRipple.splashFactory,
+      ),
+      locale: const pixez_ui.Locale('zh'),
+      localizationsDelegates: [
+        AppLocalizations.delegate,
+        ...pixez_ui.GlobalMaterialLocalizations.delegates,
+      ],
+      supportedLocales: AppLocalizations.supportedLocales,
+      home: home,
+    );
+
+Future<void> _waitFor(WidgetTester tester, Finder finder) async {
+  for (var attempt = 0; attempt < 100; attempt++) {
+    await tester.pump(const Duration(milliseconds: 20));
+    if (finder.evaluate().isNotEmpty) return;
+    await Future<void>.delayed(const Duration(milliseconds: 10));
+  }
+  expect(finder, findsOneWidget);
+}
+
+Illusts _artwork(int id) => Illusts(
+  id: id,
+  title: 'Artwork $id',
+  type: 'illust',
+  imageUrls: ImageUrls(squareMedium: '', medium: '', large: ''),
+  caption: '',
+  restrict: 0,
+  user: User(
+    id: 1,
+    name: '',
+    account: '',
+    profileImageUrls: ProfileImageUrls(medium: ''),
+  ),
+  tags: [],
+  tools: [],
+  createDate: '',
+  pageCount: 1,
+  width: 1,
+  height: 1,
+  sanityLevel: 0,
+  xRestrict: 0,
+  metaPages: [],
+  totalView: 0,
+  totalBookmarks: 0,
+  isBookmarked: true,
+  visible: true,
+  isMuted: false,
+  illustAIType: 0,
+  totalComments: null,
+);
