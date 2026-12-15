@@ -43,6 +43,7 @@ class IllustCard extends StatefulWidget {
   final LightingStore lightingStore;
   final VoidCallback? onLongPress;
   final VoidCallback? onOpen;
+  final ValueChanged<VoidCallback>? feedback;
 
   IllustCard({
     super.key,
@@ -52,6 +53,7 @@ class IllustCard extends StatefulWidget {
     this.needToBan = false,
     this.onLongPress,
     this.onOpen,
+    this.feedback,
   });
 
   @override
@@ -102,6 +104,14 @@ class _IllustCardState extends State<IllustCard> {
         }
       }
     return _buildInkWell(context);
+  }
+
+  void _handleLongPress(){
+    if(widget.feedback!=null){
+      widget.feedback!((){ if(mounted) _onLongPressSave(); });
+    }else{
+      _buildLongPressToSaveHint();
+    }
   }
 
   _onLongPressSave() async {
@@ -294,9 +304,7 @@ class _IllustCardState extends State<IllustCard> {
 
   Widget _buildAnimationWraper(BuildContext context, Widget child) {
     return InkWell(
-      onLongPress: widget.onLongPress ?? () {
-        _buildLongPressToSaveHint();
-      },
+      onLongPress: widget.onLongPress ?? _handleLongPress,
       onTap: () {
         _buildInkTap(context, tag);
       },

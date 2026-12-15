@@ -1,4 +1,7 @@
 import 'dart:math';
+import 'dart:convert';
+import 'package:flutter/foundation.dart' show compute;
+import 'package:pixez/er/prefer.dart';
 
 import 'package:dio/dio.dart';
 import 'package:pixez/exts.dart';
@@ -12,6 +15,80 @@ import 'package:pixez/page/user/bookmark/bookmark_library_store.dart';
 
 typedef InterestSample = ({int id, int author, List<String> tags});
 
+class FeedMemory {
+  FeedMemory(this.viewer) {
+    final data = jsonDecode(Prefer.getString(key) ?? '{}') as Map;
+    for (final entry in (data['seen'] as Map? ?? {}).entries) {
+      seen[int.parse(entry.key)] = entry.value as int;
+    }
+    hidden.addAll((data['hidden'] as List? ?? []).cast<int>());
+    less.addAll((data['less'] as List? ?? []).cast<int>());
+    liked.addAll((data['liked'] as List? ?? []).cast<String>());
+    prune();
+  }
+  final int viewer;
+  String get key => 'feed_memory_$viewer';
+  final seen = <int, int>{};
+  final hidden = <int>{};
+  final less = <int>{};
+  final liked = <String>{};
+  void prune() {
+    final cutoff = DateTime.now()
+        .subtract(const Duration(days: 7))
+        .millisecondsSinceEpoch;
+    seen.removeWhere((_, time) => time < cutoff);
+    while (seen.length > 2000) {
+      seen.remove(seen.keys.first);
+    }
+  }
+
+  void remember(Iterable<int> ids) {
+    final now = DateTime.now().millisecondsSinceEpoch;
+    for (final id in ids) {
+      seen.remove(id);
+      seen[id] = now;
+    }
+    prune();
+  }
+
+  Future<void> save() => Prefer.setString(
+    key,
+    jsonEncode({
+      'seen': {
+        for (final pair in seen.entries) pair.key.toString(): pair.value,
+      },
+      'hidden': hidden.toList(),
+      'less': less.toList(),
+      'liked': liked.toList(),
+    }),
+  );
+  Future<void> reset() {
+    seen.clear();
+    hidden.clear();
+    less.clear();
+    liked.clear();
+    return save();
+  }
+}
+
+HomeInterests buildLongTerm(List<Map<String, Object?>> rows) {
+  final profile = HomeInterests()..links = learnTagLinks(rows);
+  for (final scope in ['public', 'private']) {
+    final samples = rows
+        .where((row) => row['visibility'] == scope)
+        .map(
+          (row) => (
+            id: row['artwork_id'] as int,
+            author: row['author_id'] as int,
+            tags: (row['tag_labels'] as String? ?? '').split('\n'),
+          ),
+        );
+    profile.add(samples, bookmarks: true);
+    if (scope == 'public') profile._public.addAll(samples.map((s) => s.id));
+  }
+  return profile;
+}
+
 class HomeInterests {
   HomeInterests({this.topics = const TagQuery([], TagMode.all)});
   final TagQuery topics;
@@ -19,6 +96,28 @@ class HomeInterests {
   final _tags = <String, double>{};
   final _saved = <int>{};
   final _viewed = <int>{};
+  final _public = <int>[];
+  FeedMemory? memory;
+  Map<String, String> links = const {};
+  String _resolve(String key) => links[key] ?? history?.links[key] ?? key;
+  HomeInterests? history;
+  double _tagScore(String tag) =>
+      (_tags[tag] ?? 0) + (history?._tags[tag] ?? 0);
+  double _authorScore(int id) =>
+      (_authors[id] ?? 0) + (history?._authors[id] ?? 0);
+  bool saved(int id) =>
+      _saved.contains(id) || (history?._saved.contains(id) ?? false);
+  String reason(Illusts work) {
+    if (topics.matches(work)) return '符合你的推荐标签';
+    if (_authorScore(work.user.id) > 0) return '你曾收藏或浏览这位作者的作品';
+    for (final tag in work.tags) {
+      if (memory?.liked.contains(tagKey(tag.name)) == true)
+        return '你选择过多推荐「${tag.name}」';
+      if (_tagScore(tagKey(tag.name)) > 0)
+        return '与你收藏或看过的作品有共同标签「${tag.name}」';
+    }
+    return '探索推荐 · 尝试不同题材';
+  }
 
   static const _generic = {
     'r-18',
@@ -32,19 +131,25 @@ class HomeInterests {
     'ai生成',
   };
 
-  static Set<String> _labels(Iterable<String> tags) => tags
-      .map((tag) => tag.trim().toLowerCase())
-      .where((tag) => tag.isNotEmpty && !_generic.contains(tag))
+  static bool specific(String key) =>
+      key.isNotEmpty && !_genericKeys.contains(key);
+  static final _genericKeys = _generic.map(tagKey).toSet();
+  Set<String> _labels(Iterable<String> tags) => tags
+      .map(tagKey)
+      .map(_resolve)
+      .where((tag) => tag.isNotEmpty && !_genericKeys.contains(tag))
       .toSet();
 
   void add(Iterable<InterestSample> samples, {required bool bookmarks}) {
     for (final (index, item) in samples.indexed) {
       if (bookmarks) {
         if (!_saved.add(item.id)) continue;
-      } else if (!_viewed.add(item.id) || _saved.contains(item.id)) {
+      } else if (!_viewed.add(item.id) || saved(item.id)) {
         continue;
       }
-      final weight = bookmarks ? 4 / (1 + index / 80) : 1 / (1 + index / 30);
+      final weight = bookmarks
+          ? 0.35 + 3.65 / (1 + index / 80)
+          : 1 / (1 + index / 30);
       _authors[item.author] = (_authors[item.author] ?? 0) + weight;
       for (final tag in _labels(item.tags)) {
         _tags[tag] = (_tags[tag] ?? 0) + weight;
@@ -54,15 +159,24 @@ class HomeInterests {
 
   double _score(Illusts work) {
     final matches = [
-      for (final tag in _labels(work.tags.map((tag) => tag.name)))
-        if (_tags.containsKey(tag)) log(1 + _tags[tag]!),
+      for (final tag in _labels(
+        work.tags.expand((tag) => [tag.name, tag.translatedName ?? ""]),
+      ))
+        if (_tagScore(tag) > 0) log(1 + _tagScore(tag)),
     ]..sort((a, b) => b.compareTo(a));
-    final author = log(1 + (_authors[work.user.id] ?? 0));
+    final author = log(1 + _authorScore(work.user.id));
     final affinity = matches
         .take(3)
         .fold<double>(0, (sum, value) => sum + value);
     final boost = topics.matches(work) ? 14.0 : 0.0;
-    return boost + 2 * author + affinity - (_viewed.contains(work.id) ? 12 : 0);
+    final like = work.tags.any(
+      (t) => memory?.liked.contains(tagKey(t.name)) == true,
+    );
+    return boost +
+        2 * author +
+        affinity +
+        (like ? 8 : 0) -
+        (_viewed.contains(work.id) ? 12 : 0);
   }
 
   List<Illusts> rank(List<Illusts> candidates, Set<int> shown, int limit) {
@@ -72,7 +186,8 @@ class HomeInterests {
         if (!shown.contains(work.id) &&
             unique.add(work.id) &&
             !work.isBookmarked &&
-            !_saved.contains(work.id))
+            !saved(work.id) &&
+            !(memory?.hidden.contains(work.id) ?? false))
           (work: work, score: _score(work)),
     ];
     final result = <Illusts>[];
@@ -89,6 +204,8 @@ class HomeInterests {
             (explore
                 ? (_viewed.contains(item.work.id) ? -12.0 : 0.0)
                 : item.score) -
+            (memory?.seen.containsKey(item.work.id) == true ? 24 : 0) -
+            (memory?.less.contains(author) == true ? 18 : 0) -
             3 * (counts[author] ?? 0) -
             (recent ? 10 : 0);
         if (score > high) {
@@ -105,7 +222,27 @@ class HomeInterests {
 }
 
 class HomeRecommendations {
-  HomeRecommendations(this.viewer, this.topics);
+  HomeRecommendations(this.viewer, this.topics) : memory = FeedMemory(viewer);
+  final FeedMemory memory;
+  String reason(Illusts work) => _profile.reason(work);
+  static (int, int, Future<HomeInterests>)? _cached;
+  Future<HomeInterests> _longTerm(BookmarkLibraryStore library) async {
+    final revision = library.revision;
+    final cached = _cached;
+    if (cached != null && cached.$1 == viewer && cached.$2 == revision)
+      return cached.$3;
+    final task = library.recommendationRows().then(
+      (rows) => compute(buildLongTerm, rows),
+    );
+    _cached = (viewer, revision, task);
+    try {
+      return await task;
+    } catch (_) {
+      if (_cached?.$3 == task) _cached = null;
+      rethrow;
+    }
+  }
+
   final TagQuery topics;
   String? _topicNext;
   Future<List<Illusts>>? _firstTopics;
@@ -155,6 +292,7 @@ class HomeRecommendations {
   Future<void> _refreshProfile() async {
     final library = BookmarkLibraryStore(viewer);
     final history = IllustPersistProvider();
+    final saved = _optional(() async => [await _longTerm(library)]);
     final latest = _optional(() async {
       final response = await apiClient.getBookmarksIllust(
         viewer,
@@ -172,20 +310,20 @@ class HomeRecommendations {
           )
           .toList();
     });
-    final samples = await Future.wait([
-      for (final visibility in BookmarkVisibility.values)
-        _optional(() => library.recommendationSample(visibility)),
-      _optional(() async {
-        await history.open();
-        return history.recentViews(
-          viewer,
-          includeLegacy: accountStore.accounts.length == 1,
-        );
-      }),
-    ]);
+    final views = await _optional(() async {
+      await history.open();
+      return history.recentViews(
+        viewer,
+        includeLegacy: accountStore.accounts.length == 1,
+      );
+    });
     final public = await latest;
+    final full = (await saved).firstOrNull;
     if (!_active) return;
+    memory.prune();
     _profile = HomeInterests(topics: topics)
+      ..memory = memory
+      ..history = full
       ..add([
         for (final work in public)
           (
@@ -193,14 +331,26 @@ class HomeRecommendations {
             author: work.user.id,
             tags: work.tags.map((tag) => tag.name).toList(),
           ),
-        ...samples[0],
       ], bookmarks: true)
-      ..add(samples[1], bookmarks: true)
-      ..add(samples[2], bookmarks: false);
+      ..add(views, bookmarks: false);
     _seeds
       ..clear()
       ..addAll(public.map((work) => work.id))
       ..shuffle(_random);
+    // Alternate recent and older public seeds. Private bookmark IDs stay local.
+    final older = [...?full?._public]..shuffle(_random);
+    final fresh = _seeds.toList();
+    _seeds.clear();
+    for (var i = 0; i < max(older.length, fresh.length); i++) {
+      if (i < older.length) _seeds.add(older[i]);
+      if (i < fresh.length) _seeds.add(fresh[i]);
+    }
+    if (_seeds.isNotEmpty) {
+      final ordered = _seeds.toSet().toList().reversed.toList();
+      _seeds
+        ..clear()
+        ..addAll(ordered);
+    }
     _shown.clear();
   }
 
@@ -211,7 +361,10 @@ class HomeRecommendations {
     final topicPage = first
         ? _firstTopics
         : _optional(() => _loadTopics(false));
-    final seed = _seeds.lastOrNull;
+    // Vary the starting point across refreshes, including the first screen.
+    final seed = _seeds.length > 1 && first && _random.nextBool()
+        ? _seeds.removeAt(_seeds.length - 2)
+        : (_seeds.isEmpty ? null : _seeds.removeLast());
     final related = seed == null
         ? <Illusts>[]
         : await _optional(() async {
@@ -219,7 +372,7 @@ class HomeRecommendations {
             return Recommend.fromJson(response.data).illusts;
           });
     if (!_active) return [];
-    if (seed != null) _seeds.removeLast();
+
     final preferred = await topicPage ?? <Illusts>[];
     if (!_active) return [];
     final additions = preferred
@@ -246,9 +399,21 @@ class HomeRecommendations {
     if (result.isEmpty) {
       // Keep the feed scrollable if every available candidate was bookmarked.
       final seen = {..._shown};
-      result.addAll(candidates.where((work) => seen.add(work.id)).take(24));
+      result.addAll(
+        candidates
+            .where(
+              (work) => !memory.hidden.contains(work.id) && seen.add(work.id),
+            )
+            .take(24),
+      );
     }
     _shown.addAll(result.map((work) => work.id));
+    memory.remember(result.map((work) => work.id));
+    try {
+      await memory.save();
+    } catch (_) {
+      /* A preference write must not discard a loaded page. */
+    }
     return result;
   }
 }

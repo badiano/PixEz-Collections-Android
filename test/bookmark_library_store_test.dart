@@ -41,6 +41,114 @@ void main() {
   });
 
   test(
+    'smart tags match exact concepts, translations, initials and updated index',
+    () async {
+      final store = BookmarkLibraryStore(808);
+      final labels = [
+        'GBC',
+        'gbc',
+        'Girlsbandcry',
+        'girlsbandcry',
+        'Girls Band Cry',
+        'ＧＢＣ',
+        'Girls_Band_Cry',
+        'ガールズバンドクライ',
+        '少女乐队的呐喊',
+        'ガルクラ',
+        'GBCextra',
+        'Alpha Beta Cosmos',
+        'abc',
+      ];
+      final works = [
+        for (final (i, name) in labels.indexed)
+          _artwork(100 + i)..tags = [Tags(name: name)],
+      ];
+      works.first.tags.addAll([Tags(name: '夜景'), Tags(name: 'GirlsBandCry')]);
+      works.add(
+        _artwork(120)
+          ..tags = [Tags(name: '新表記', translatedName: 'Girls Band Cry')],
+      );
+      await store.savePage(
+        visibility: BookmarkVisibility.public,
+        requestedUrl: null,
+        nextUrl: null,
+        artworks: works,
+      );
+      final id = await store.createFolder('乐队', rule: TagQuery.parse('gbc'));
+      expect(await store.folderArtworkIds(id), [
+        for (var i = 100; i < 110; i++) i,
+        120,
+      ]);
+      expect(await store.searchArtworkIds('夜景', folderId: id), [100]);
+      await store.prependArtworks(BookmarkVisibility.private, [
+        _artwork(199)..tags = [Tags(name: 'GBC')],
+      ]);
+      expect(await store.folderArtworkIds(id), contains(199));
+      await store.updateSmartFolder(id, '夜', TagQuery.parse('gbc 夜景'));
+      expect(await store.folderArtworkIds(id), [100]);
+      await store.updateSmartFolder(id, '合集', TagQuery.parse('abc OR 夜景'));
+      expect(await store.folderArtworkIds(id), [100, 111, 112]);
+      final backup = jsonDecode(await store.exportBackup());
+      expect(backup['folders'][0]['rule'], 'abc OR 夜景');
+      expect(await BookmarkLibraryStore(809).folderArtworkIds(id), isEmpty);
+      expect(
+        inferInitials(['Alpha Beta Cosmos', 'Another Big Castle']),
+        isEmpty,
+      );
+    },
+  );
+
+  test(
+    'full library profile, cross-refresh penalty and negative feedback',
+    () async {
+      final store = BookmarkLibraryStore(810);
+      await store.savePage(
+        visibility: BookmarkVisibility.public,
+        requestedUrl: null,
+        nextUrl: null,
+        artworks: [
+          for (var i = 1; i <= 420; i++)
+            _artwork(i)..tags = [Tags(name: i == 420 ? 'gbc' : '冬天')],
+        ],
+      );
+      final profile = buildLongTerm(await store.recommendationRows());
+      expect(profile.saved(420), isTrue);
+      final feed = HomeInterests()..history = profile;
+      final a = _artwork(901)
+        ..isBookmarked = false
+        ..tags = [Tags(name: 'ガルクラ')];
+      final b = _artwork(902)
+        ..isBookmarked = false
+        ..tags = [Tags(name: '无关')];
+      expect(feed.rank([b, a], {}, 2).first, a);
+      final memory = FeedMemory(810)..remember([901]);
+      feed.memory = memory;
+      expect(feed.rank([b, a], {}, 2).first, b);
+      memory.hidden.add(901);
+      expect(feed.rank([a, b], {}, 2), [b]);
+    },
+  );
+
+  test(
+    'translated labels connect other works even when translations are missing',
+    () async {
+      final store = BookmarkLibraryStore(811);
+      await store.prependArtworks(BookmarkVisibility.public, [
+        _artwork(1)
+          ..tags = [Tags(name: '空色の音', translatedName: 'Sky Blue Sound')],
+        _artwork(2)..tags = [Tags(name: '空色の音')],
+        _artwork(3)..tags = [Tags(name: 'skybluesound')],
+        _artwork(4)..tags = [Tags(name: 'SBS')],
+        _artwork(5)..tags = [Tags(name: '音')],
+      ]);
+      final folder = await store.createFolder('空', rule: TagQuery.parse('sbs'));
+      expect(await store.folderArtworkIds(folder), [1, 2, 3, 4]);
+      await store.updateSmartFolder(folder, '空', TagQuery.parse('空色の音'));
+      expect(await store.folderArtworkIds(folder), [1, 2, 3, 4]);
+    },
+  );
+
+  test(
     'topic aliases form a single group and affect ranking without filtering',
     () {
       final all = TagQuery.parse('gbc GirlsBandCry 夜景');

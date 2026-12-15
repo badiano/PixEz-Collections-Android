@@ -26,7 +26,7 @@ import 'bookmark_library_store.dart';
 
 enum _LibraryAction { export, restore, rescan }
 
-enum _FolderAction { open, create, reorder }
+enum _FolderAction { open, create, smart, reorder }
 
 class BookmarkLibraryPage extends StatefulWidget {
   const BookmarkLibraryPage({
@@ -81,6 +81,8 @@ class _BookmarkLibraryPageState extends State<BookmarkLibraryPage> {
   String? _message;
   String? _folder;
   String? _folderName;
+  bool _smart = false;
+  bool _grouping = false;
   bool _selecting = false;
   int _orderRequest = 0;
   final _selection = <int>{};
@@ -620,6 +622,7 @@ class _BookmarkLibraryPageState extends State<BookmarkLibraryPage> {
 
   Future<void> _showFolders({List<int>? addIds}) async {
     final folders = await _library.folders();
+    final rules = await _library.smartRules();
     if (!mounted) return;
     final choice =
         await showModalBottomSheet<({String? folder, _FolderAction action})>(
@@ -647,6 +650,16 @@ class _BookmarkLibraryPageState extends State<BookmarkLibraryPage> {
                     action: _FolderAction.create,
                   )),
                 ),
+                if (addIds == null)
+                  ListTile(
+                    leading: const Icon(Icons.auto_awesome_outlined),
+                    title: const Text('新建智能收藏夹'),
+                    subtitle: const Text('按标签自动归类，合并相同含义的标签'),
+                    onTap: () => Navigator.pop(context, (
+                      folder: null,
+                      action: _FolderAction.smart,
+                    )),
+                  ),
                 if (addIds == null && folders.length > 1)
                   ListTile(
                     leading: const Icon(Icons.sort),
@@ -657,18 +670,39 @@ class _BookmarkLibraryPageState extends State<BookmarkLibraryPage> {
                     )),
                   ),
                 for (final folder in folders)
-                  ListTile(
-                    leading: const Icon(Icons.folder_outlined),
-                    title: Text(folder.name),
-                    selected: addIds == null && _folder == folder.id,
-                    trailing: addIds == null && _folder == folder.id
-                        ? const Icon(Icons.check)
-                        : null,
-                    onTap: () => Navigator.pop(context, (
-                      folder: folder.id,
-                      action: _FolderAction.open,
-                    )),
-                  ),
+                  if (addIds == null || !rules.containsKey(folder.id))
+                    ListTile(
+                      leading: Icon(
+                        rules.containsKey(folder.id)
+                            ? Icons.auto_awesome_outlined
+                            : Icons.folder_outlined,
+                      ),
+                      subtitle: rules[folder.id] == null
+                          ? null
+                          : Text(
+                              rules[folder.id]!,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                      title: Text(folder.name),
+                      selected: addIds == null && _folder == folder.id,
+                      trailing: rules.containsKey(folder.id)
+                          ? IconButton(
+                              icon: const Icon(Icons.tune),
+                              tooltip: '编辑规则',
+                              onPressed: () => Navigator.pop(context, (
+                                folder: folder.id,
+                                action: _FolderAction.smart,
+                              )),
+                            )
+                          : addIds == null && _folder == folder.id
+                          ? const Icon(Icons.check)
+                          : null,
+                      onTap: () => Navigator.pop(context, (
+                        folder: folder.id,
+                        action: _FolderAction.open,
+                      )),
+                    ),
               ],
             ),
           ),
@@ -679,6 +713,25 @@ class _BookmarkLibraryPageState extends State<BookmarkLibraryPage> {
         await _useFolder(choice.folder, addIds: addIds);
       case _FolderAction.create:
         await _createFolder(addIds: addIds);
+      case _FolderAction.smart:
+        final id = choice.folder;
+        final result =
+            await showModalBottomSheet<({String name, TagQuery rule})>(
+              context: context,
+              isScrollControlled: true,
+              showDragHandle: true,
+              builder: (_) => _SmartEditor(
+                library: _library,
+                name: folders.where((f) => f.id == id).firstOrNull?.name ?? '',
+                initial: TagQuery.parse(rules[id] ?? ''),
+              ),
+            );
+        if (!mounted || result == null) return;
+        if (id != null)
+          await _library.updateSmartFolder(id, result.name, result.rule);
+        final target =
+            id ?? await _library.createFolder(result.name, rule: result.rule);
+        if (mounted) await _useFolder(target);
       case _FolderAction.reorder:
         final order = await Navigator.of(context).push<List<String>>(
           MaterialPageRoute(
@@ -747,6 +800,10 @@ class _BookmarkLibraryPageState extends State<BookmarkLibraryPage> {
     } else {
       final folders = folderId == null ? null : await _library.folders();
       if (!mounted) return;
+      _smart =
+          folderId != null &&
+          (await _library.smartRules()).containsKey(folderId);
+      if (!mounted) return;
       _folder = folderId;
       _folderName = folders
           ?.where((folder) => folder.id == folderId)
@@ -754,7 +811,12 @@ class _BookmarkLibraryPageState extends State<BookmarkLibraryPage> {
           ?.name;
       _selection.clear();
       _selecting = false;
-      await _loadOrder(shuffle: false);
+      if (_smart) setState(() => _grouping = true);
+      try {
+        await _loadOrder(shuffle: false);
+      } finally {
+        if (mounted && _grouping) setState(() => _grouping = false);
+      }
     }
   }
 
@@ -902,7 +964,7 @@ class _BookmarkLibraryPageState extends State<BookmarkLibraryPage> {
             ),
           if (search) _buildSearchStatus() else _buildActions(),
           if (_tagSuggestions.isNotEmpty) _buildTagSuggestions(),
-          if (_indexing || _syncing || _searching)
+          if (_indexing || _syncing || _searching || _grouping)
             const LinearProgressIndicator(),
           if (_message case final message?)
             Padding(
@@ -912,7 +974,13 @@ class _BookmarkLibraryPageState extends State<BookmarkLibraryPage> {
                 style: Theme.of(context).textTheme.bodySmall,
               ),
             ),
-          Expanded(child: search ? _buildSearchResults() : _buildArtworks()),
+          Expanded(
+            child: _grouping
+                ? const Center(child: Text('正在整理收藏标签…'))
+                : search
+                ? _buildSearchResults()
+                : _buildArtworks(),
+          ),
           if (_ids.isNotEmpty) _buildPager(end),
         ],
       ),
@@ -1127,7 +1195,7 @@ class _BookmarkLibraryPageState extends State<BookmarkLibraryPage> {
                       : () => _chooseFolder(addIds: _selection.toList()),
                   child: const Text('加入收藏夹'),
                 ),
-                if (_folder case final folder?)
+                if (_folder case final folder? when !_smart)
                   TextButton(
                     onPressed: _selection.isEmpty
                         ? null
@@ -1367,6 +1435,141 @@ class _BookmarkFolderOrderPageState extends State<_BookmarkFolderOrderPage> {
           onReorderItem: (oldIndex, newIndex) => setState(() {
             _folders.insert(newIndex, _folders.removeAt(oldIndex));
           }),
+        ),
+      ),
+    );
+  }
+}
+
+class _SmartEditor extends StatefulWidget {
+  const _SmartEditor({
+    required this.library,
+    required this.name,
+    required this.initial,
+  });
+  final BookmarkLibraryStore library;
+  final String name;
+  final TagQuery initial;
+  @override
+  State<_SmartEditor> createState() => _SmartEditorState();
+}
+
+class _SmartEditorState extends State<_SmartEditor> {
+  late final name = TextEditingController(text: widget.name);
+  late final input = TextEditingController(
+    text: [...widget.initial.terms, ...widget.initial.exclusions].join(' '),
+  );
+  late TagMode mode = widget.initial.mode;
+  Timer? timer;
+  List<String> suggestions = [];
+  void changed() {
+    timer?.cancel();
+    final text = input.text;
+    setState(
+      () => suggestions = aliasSuggestions(
+        text.split(RegExp(r'\s+')).last,
+      ).toList(),
+    );
+    if (text.isEmpty || text.trimRight() != text) return;
+    timer = Timer(const Duration(milliseconds: 300), () async {
+      try {
+        final tags = await widget.library.suggestTags(text);
+        if (mounted && text == input.text)
+          setState(
+            () => suggestions = {
+              ...suggestions,
+              ...tags.where((t) => !t.contains(' ')),
+            }.take(8).toList(),
+          );
+      } catch (_) {
+        /* Keep the built-in aliases available while indexing. */
+      }
+    });
+  }
+
+  @override
+  void dispose() {
+    timer?.cancel();
+    name.dispose();
+    input.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final rule = TagQuery.parse(input.text, mode: mode);
+    final aliases = rule.terms.expand(tagAliases).toSet();
+    return SafeArea(
+      child: SingleChildScrollView(
+        padding: EdgeInsets.fromLTRB(
+          20,
+          0,
+          20,
+          MediaQuery.viewInsetsOf(context).bottom + 16,
+        ),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Text('智能收藏夹', style: Theme.of(context).textTheme.titleLarge),
+            const SizedBox(height: 8),
+            const Text('自动收录已索引的公开和私密收藏。同步后自动更新，不改变原收藏夹。'),
+            TextField(
+              controller: name,
+              decoration: const InputDecoration(labelText: '名称（可选）'),
+            ),
+            TextField(
+              controller: input,
+              autofocus: true,
+              maxLength: 120,
+              onChanged: (_) => changed(),
+              decoration: const InputDecoration(
+                labelText: '标签用空格分隔，减号排除',
+                hintText: 'gbc 夜景 -漫画',
+              ),
+            ),
+            if (suggestions.isNotEmpty)
+              SingleChildScrollView(
+                scrollDirection: Axis.horizontal,
+                child: Row(
+                  spacing: 8,
+                  children: [
+                    for (final tag in suggestions)
+                      ActionChip(
+                        label: Text(tag),
+                        onPressed: () {
+                          completeTag(input, tag);
+                          changed();
+                        },
+                      ),
+                  ],
+                ),
+              ),
+            if (rule.terms.length > 1)
+              TagModePicker(
+                mode: mode,
+                onChanged: (v) => setState(() => mode = v),
+              ),
+            if (aliases.length > rule.terms.length)
+              Padding(
+                padding: const EdgeInsets.symmetric(vertical: 10),
+                child: Text(
+                  '已关联 · ' + aliases.take(10).join('、'),
+                  style: Theme.of(context).textTheme.bodySmall,
+                ),
+              ),
+            FilledButton(
+              onPressed: rule.terms.isEmpty
+                  ? null
+                  : () => Navigator.pop(context, (
+                      name: name.text.trim().isEmpty
+                          ? rule.display
+                          : name.text.trim(),
+                      rule: rule,
+                    )),
+              child: const Text('保存并查看作品'),
+            ),
+          ],
         ),
       ),
     );

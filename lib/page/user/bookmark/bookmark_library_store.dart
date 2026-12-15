@@ -25,6 +25,11 @@ Map<String, Object?> _searchColumns(Illusts artwork) {
   return {
     'search_text': '${artwork.title}\n$labels'.toLowerCase(),
     'tag_labels': labels,
+    'tag_pairs': jsonEncode([
+      for (final t in artwork.tags)
+        if (t.translatedName?.trim().isNotEmpty == true)
+          [t.name, t.translatedName],
+    ]),
     'author_id': artwork.user.id,
     'author_name': artwork.user.name,
     'author_account': artwork.user.account,
@@ -75,6 +80,12 @@ class BookmarkLibraryStore {
   BookmarkLibraryStore(this.accountId);
 
   final int accountId;
+  static final _revision = <int, int>{};
+  int get revision => _revision[accountId] ?? 0;
+  void _changed() {
+    _revision[accountId] = revision + 1;
+  }
+
   static final Random _random = Random.secure();
   static final Future<Database> _database = _open();
   static final _searchBackfills = <int, Future<void>>{};
@@ -93,9 +104,15 @@ class BookmarkLibraryStore {
   static Future<Database> _open() async {
     return openDatabase(
       path.join(await getDatabasesPath(), 'bookmark_library.db'),
-      version: 3,
+      version: 4,
       onConfigure: (db) => db.execute('PRAGMA foreign_keys = ON'),
       onUpgrade: (db, oldVersion, _) async {
+        if (oldVersion < 4) {
+          await db.execute("ALTER TABLE bookmark_folder ADD COLUMN rule TEXT");
+          await db.execute(
+            "ALTER TABLE bookmark_index ADD COLUMN tag_pairs TEXT",
+          );
+        }
         if (oldVersion < 2)
           await db.execute(
             'ALTER TABLE bookmark_index ADD COLUMN search_text TEXT',
@@ -126,6 +143,7 @@ class BookmarkLibraryStore {
             artwork_json TEXT,
             search_text TEXT,
             tag_labels TEXT,
+            tag_pairs TEXT,
             author_id INTEGER,
             author_name TEXT,
             author_account TEXT,
@@ -148,6 +166,7 @@ class BookmarkLibraryStore {
             account_id INTEGER NOT NULL,
             folder_id TEXT NOT NULL,
             name TEXT NOT NULL,
+            rule TEXT,
             position INTEGER NOT NULL,
             PRIMARY KEY (account_id, folder_id)
           )
@@ -251,30 +270,22 @@ class BookmarkLibraryStore {
         }
       }
       await batch.commit(noResult: true);
+      if (!refresh || nextUrl == null) _changed();
       return true;
     });
   }
 
-  Future<List<({int id, int author, List<String> tags})>> recommendationSample(
-    BookmarkVisibility visibility,
-  ) async {
+  Future<List<Map<String, Object?>>> recommendationRows() async {
     final db = await _database;
-    final rows = await db.query(
-      'bookmark_index',
-      columns: ['artwork_id', 'author_id', 'tag_labels'],
-      where: 'account_id = ? AND visibility = ? AND author_id IS NOT NULL',
-      whereArgs: [accountId, visibility.name],
-      orderBy: 'position',
-      limit: 400,
+    await _ensureSearchColumns(db);
+    return db.rawQuery(
+      '''
+      SELECT artwork_id,author_id,tag_labels,tag_pairs,visibility
+      FROM bookmark_index WHERE account_id=? AND visibility IN ('public','private')
+      AND author_id IS NOT NULL ORDER BY visibility, position
+    ''',
+      [accountId],
     );
-    return [
-      for (final row in rows)
-        (
-          id: row['artwork_id'] as int,
-          author: row['author_id'] as int,
-          tags: (row['tag_labels'] as String?)?.split('\n') ?? <String>[],
-        ),
-    ];
   }
 
   Future<Map<int, Illusts>> cachedArtworks(List<int> ids) async {
@@ -326,6 +337,7 @@ class BookmarkLibraryStore {
       }
       await batch.commit(noResult: true);
     });
+    _changed();
   }
 
   /// The offset counts unique entries, even when upstream pages overlapped.
@@ -348,6 +360,7 @@ class BookmarkLibraryStore {
   }
 
   Future<List<int>> searchArtworkIds(String input, {String? folderId}) async {
+    await _refreshRule(folderId);
     final query = input.trim();
     if (query.isEmpty) return [];
     final db = await _database;
@@ -378,6 +391,7 @@ class BookmarkLibraryStore {
   }
 
   Future<List<int>> authorArtworkIds(int authorId, {String? folderId}) async {
+    await _refreshRule(folderId);
     final db = await _database;
     await _ensureSearchColumns(db);
     return _artworkIdsMatching(db, folderId, 'b.author_id = ?', [authorId]);
@@ -387,6 +401,7 @@ class BookmarkLibraryStore {
     String input, {
     String? folderId,
   }) async {
+    await _refreshRule(folderId);
     final query = input.trim();
     if (query.isEmpty || query == '@') return [];
     final authorId = _pixivIdFromSearch(query, 'users');
@@ -421,6 +436,7 @@ class BookmarkLibraryStore {
   }
 
   Future<List<String>> suggestTags(String input, {String? folderId}) async {
+    await _refreshRule(folderId);
     final query = input.trim();
     if (query.isEmpty || _pixivIdFromSearch(query, 'artworks') != null)
       return [];
@@ -531,8 +547,8 @@ class BookmarkLibraryStore {
     while (true) {
       final rows = await db.rawQuery(
         '''
-        SELECT rowid, artwork_json FROM bookmark_index
-        WHERE account_id = ? AND rowid > ? AND author_id IS NULL AND artwork_json IS NOT NULL
+        SELECT rowid, artwork_id, artwork_json FROM bookmark_index
+        WHERE account_id = ? AND rowid > ? AND (author_id IS NULL OR tag_pairs IS NULL) AND artwork_json IS NOT NULL
         ORDER BY rowid LIMIT 512
       ''',
         [accountId, lastRow],
@@ -548,8 +564,9 @@ class BookmarkLibraryStore {
         batch.update(
           'bookmark_index',
           columns[index],
-          where: 'account_id = ? AND rowid = ? AND author_id IS NULL',
-          whereArgs: [accountId, row['rowid']],
+          where:
+              'account_id = ? AND rowid = ? AND (author_id IS NULL OR tag_pairs IS NULL) AND artwork_id = ?',
+          whereArgs: [accountId, row['rowid'], row['artwork_id']],
         );
       }
       await batch.commit(noResult: true);
@@ -635,7 +652,8 @@ class BookmarkLibraryStore {
     return {for (final row in rows) row['artwork_id'] as int};
   }
 
-  Future<String> createFolder(String name) async {
+  Future<String> createFolder(String name, {TagQuery? rule}) async {
+    if (rule != null && rule.terms.isEmpty) throw ArgumentError('Empty rule');
     final trimmed = name.trim();
     if (trimmed.isEmpty) throw ArgumentError.value(name, 'name');
     final id = List.generate(
@@ -645,11 +663,11 @@ class BookmarkLibraryStore {
     final db = await _database;
     await db.rawInsert(
       '''
-      INSERT INTO bookmark_folder (account_id, folder_id, name, position)
-      SELECT ?, ?, ?, COALESCE(MAX(position) + 1, 0)
+      INSERT INTO bookmark_folder (account_id, folder_id, name, rule, position)
+      SELECT ?, ?, ?, ?, COALESCE(MAX(position) + 1, 0)
       FROM bookmark_folder WHERE account_id = ?
     ''',
-      [accountId, id, trimmed, accountId],
+      [accountId, id, trimmed, rule?.display, accountId],
     );
     return id;
   }
@@ -723,7 +741,72 @@ class BookmarkLibraryStore {
     await batch.commit(noResult: true);
   }
 
+  Future<Map<String, String>> smartRules() async {
+    final db = await _database;
+    final rows = await db.query(
+      'bookmark_folder',
+      columns: ['folder_id', 'rule'],
+      where: 'account_id = ? AND rule IS NOT NULL',
+      whereArgs: [accountId],
+    );
+    return {
+      for (final r in rows) r['folder_id'] as String: r['rule'] as String,
+    };
+  }
+
+  Future<void> updateSmartFolder(String id, String name, TagQuery rule) async {
+    if (name.trim().isEmpty || rule.terms.isEmpty)
+      throw ArgumentError('Empty folder');
+    final db = await _database;
+    await db.update(
+      'bookmark_folder',
+      {'name': name.trim(), 'rule': rule.display},
+      where: 'account_id = ? AND folder_id = ? AND rule IS NOT NULL',
+      whereArgs: [accountId, id],
+    );
+    _fresh.remove((accountId, id));
+  }
+
+  static final _fresh = <(int, String), int>{};
+  // Cache the derived membership so scoped search, authors and shuffle all
+  // use the same snapshot. Manual folder membership is never rebuilt.
+  Future<void> _refreshRule(String? id) async {
+    if (id == null || _fresh[(accountId, id)] == revision) return;
+    final rule = (await smartRules())[id];
+    if (rule == null) return;
+    final db = await _database;
+    await _ensureSearchColumns(db);
+    final before = revision;
+    final rows = await db.rawQuery(
+      '''
+      SELECT artwork_id, tag_labels, tag_pairs FROM bookmark_index
+      WHERE account_id=? AND visibility IN ('public','private') AND tag_labels IS NOT NULL
+      ORDER BY position, artwork_id DESC
+    ''',
+      [accountId],
+    );
+    final ids = await compute(_matchSmart, (rule: rule, rows: rows));
+    await db.transaction((txn) async {
+      final batch = txn.batch();
+      batch.delete(
+        'bookmark_folder_item',
+        where: 'account_id=? AND folder_id=?',
+        whereArgs: [accountId, id],
+      );
+      for (final artwork in ids) {
+        batch.insert('bookmark_folder_item', {
+          'account_id': accountId,
+          'folder_id': id,
+          'artwork_id': artwork,
+        });
+      }
+      await batch.commit(noResult: true);
+    });
+    _fresh[(accountId, id)] = before;
+  }
+
   Future<List<int>> folderArtworkIds(String folderId) async {
+    await _refreshRule(folderId);
     final db = await _database;
     final rows = await db.query(
       'bookmark_folder_item',
@@ -740,7 +823,7 @@ class BookmarkLibraryStore {
     return db.transaction((txn) async {
       final folders = await txn.query(
         'bookmark_folder',
-        columns: ['folder_id', 'name', 'position'],
+        columns: ['folder_id', 'name', 'rule', 'position'],
         where: 'account_id = ?',
         whereArgs: [accountId],
         orderBy: 'position, folder_id',
@@ -779,6 +862,7 @@ class BookmarkLibraryStore {
             {
               'id': folder['folder_id'],
               'name': folder['name'],
+              if (folder['rule'] != null) 'rule': folder['rule'],
               'artworkIds': entriesByFolder[folder['folder_id']] ?? <int>[],
             },
         ],
@@ -822,14 +906,18 @@ class BookmarkLibraryStore {
           throw const FormatException('Invalid folder in backup.');
         }
         final id = folder['id'] as String;
+        final rule = folder['rule'];
+        if (rule != null &&
+            (rule is! String || TagQuery.parse(rule).terms.isEmpty))
+          throw const FormatException('Invalid smart folder');
         batch.rawInsert(
           '''
           INSERT OR IGNORE INTO bookmark_folder
-            (account_id, folder_id, name, position)
-          SELECT ?, ?, ?, COALESCE(MAX(position) + 1, 0)
+            (account_id, folder_id, name, rule, position)
+          SELECT ?, ?, ?, ?, COALESCE(MAX(position) + 1, 0)
           FROM bookmark_folder WHERE account_id = ?
         ''',
-          [accountId, id, folder['name'], accountId],
+          [accountId, id, folder['name'], rule, accountId],
         );
         for (final artworkId in _backupIds(folder['artworkIds'])) {
           batch.insert('bookmark_folder_item', {
@@ -867,6 +955,7 @@ class BookmarkLibraryStore {
       }
       await batch.commit(noResult: true);
     });
+    _changed();
   }
 
   Set<int> _backupIds(Object? input) {
@@ -885,4 +974,65 @@ class BookmarkLibraryStore {
         uri.queryParameters['user_id'] == accountId.toString() &&
         uri.queryParameters['restrict'] == visibility.name;
   }
+}
+
+List<int> _matchSmart(({String rule, List<Map<String, Object?>> rows}) data) {
+  final query = TagQuery.parse(data.rule);
+  final keys = <String, String>{};
+  for (final row in data.rows) {
+    for (final label in (row['tag_labels'] as String).split('\n')) {
+      keys.putIfAbsent(label, () => tagKey(label));
+    }
+  }
+  final links = learnTagLinks(data.rows);
+  String resolve(String key) => links[key] ?? key;
+  final include = query.terms.map(tagKey).map(resolve).toSet();
+  final exclude = query.exclusions
+      .map((e) => resolve(tagKey(e.substring(1))))
+      .toSet();
+  final matches = <int>{};
+  for (final row in data.rows) {
+    final tags = (row['tag_labels'] as String)
+        .split('\n')
+        .map((t) => resolve(keys[t]!))
+        .where((key) => key.isNotEmpty)
+        .toSet();
+    if (exclude.any(tags.contains)) continue;
+    if (query.mode == TagMode.all
+        ? include.every(tags.contains)
+        : include.any(tags.contains))
+      matches.add(row['artwork_id'] as int);
+  }
+  return matches.toList();
+}
+
+/// Use actual Pixiv translations, never mere co-occurrence. Ambiguous
+/// translations must not bridge unrelated original tags.
+Map<String, String> learnTagLinks(List<Map<String, Object?>> rows) {
+  final labels = <String>{};
+  final names = <String, Set<String>>{};
+  for (final row in rows) {
+    labels.addAll((row['tag_labels'] as String? ?? '').split('\n'));
+    for (final pair
+        in jsonDecode(row['tag_pairs'] as String? ?? '[]') as List) {
+      final original = tagKey(pair[0] as String);
+      final translated = tagKey(pair[1] as String);
+      if (original != translated &&
+          translated.isNotEmpty &&
+          original.isNotEmpty) {
+        (names[translated] ??= <String>{}).add(original);
+      }
+    }
+  }
+  final links = <String, String>{};
+  for (final entry in names.entries) {
+    if (entry.value.length != 1 || tagAliases(entry.key).length > 1) continue;
+    final target = entry.value.single;
+    if (!names.containsKey(target)) links[entry.key] = target;
+  }
+  for (final entry in inferInitials(labels).entries) {
+    if (!names.containsKey(entry.key))
+      links[entry.key] = links[entry.value] ?? entry.value;
+  }
+  return links;
 }

@@ -33,6 +33,8 @@ import 'package:pixez/page/hello/recom/home_recommendations.dart';
 import 'package:pixez/i18n.dart';
 import 'package:pixez/lighting/lighting_store.dart';
 import 'package:pixez/main.dart';
+import 'package:pixez/models/illust.dart';
+import 'package:mobx/mobx.dart' show runInAction;
 import 'package:pixez/network/api_client.dart';
 import 'package:pixez/page/hello/recom/recom_user_road.dart';
 import 'package:pixez/page/hello/recom/recom_user_store.dart';
@@ -67,10 +69,47 @@ class _HomeFeedState extends State<_HomeFeed>
   late bool _personal;
   bool _busy = false;
 
+  HomeRecommendations? _personalSource;
+
+  Future<void> _feedback(Illusts work, VoidCallback save) async {
+    final source=_personalSource;
+    if(source==null)return;
+    final memory=source.memory;
+    final action=await showModalBottomSheet<String>(context:context,showDragHandle:true,builder:(ctx)=>SafeArea(child:ListView(shrinkWrap:true,children:[
+      ListTile(title:const Text('为什么推荐给我'),subtitle:Text(source.reason(work))),
+      ListTile(leading:const Icon(Icons.download_outlined),title:const Text('保存作品'),onTap:()=>Navigator.pop(ctx,'save')),
+      if(work.tags.isNotEmpty) ListTile(leading:const Icon(Icons.thumb_up_outlined),title:const Text('多推荐类似作品'),onTap:()=>Navigator.pop(ctx,'like')),
+      ListTile(leading:const Icon(Icons.visibility_off_outlined),title:const Text('不感兴趣，隐藏这件作品'),onTap:()=>Navigator.pop(ctx,'hide')),
+      ListTile(leading:const Icon(Icons.person_remove_outlined),title:Text(memory.less.contains(work.user.id)?'恢复推荐此作者':'减少推荐此作者'),onTap:()=>Navigator.pop(ctx,'less')),
+      ListTile(leading:const Icon(Icons.restart_alt),title:const Text('重置推荐记录与反馈'),subtitle:const Text('保留收藏、浏览历史和推荐标签'),onTap:()=>Navigator.pop(ctx,'reset')),
+    ])));
+    if(!mounted||action==null||source!=_personalSource)return;
+    if(action=='save'){save();return;}
+    if(action=='reset'){
+      final ok=await showDialog<bool>(context:context,builder:(ctx)=>AlertDialog(title:const Text('清空推荐记录和反馈？'),actions:[
+        TextButton(onPressed:()=>Navigator.pop(ctx),child:const Text('取消')),
+        FilledButton(onPressed:()=>Navigator.pop(ctx,true),child:const Text('重置'))]));
+      if(ok!=true||!mounted)return;
+      await memory.reset();
+    }else{
+      if(action=='hide'){
+        memory.hidden.add(work.id);
+        runInAction(()=>_lightingStore.iStores.removeWhere((s)=>s.illusts?.id==work.id));
+      }else if(action=='like'){
+        memory.liked.addAll(work.tags.map((t)=>tagKey(t.name)).where(HomeInterests.specific).take(4));
+      }else if(!memory.less.remove(work.user.id)){
+        memory.less.add(work.user.id);
+      }
+      await memory.save();
+    }
+    if(mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content:Text(action=='hide'?'已从个性化推荐隐藏':'偏好已更新，后续推荐生效')));
+  }
+
   ApiForceSource _source() {
     final viewer = widget.viewer;
     final recommendations = _personal && viewer != null
         ? HomeRecommendations(viewer, _topics) : null;
+    _personalSource=recommendations;
     return ApiForceSource(
       futureGet: recommendations?.fetch ?? ((force) => apiClient.getRecommend(refresh: force)),
       preparePage: recommendations?.prepare,
@@ -290,7 +329,10 @@ class _HomeFeedState extends State<_HomeFeed>
             ),
             delegate:
                 SliverChildBuilderDelegate((BuildContext context, int index) {
+              final item=_lightingStore.iStores[index];
               return IllustCard(
+                key:ValueKey(item.illusts?.id),
+                feedback:_personalSource==null ? null : (save)=>_feedback(item.illusts!,save),
                 lightingStore: _lightingStore,
                 store: _lightingStore.iStores[index],
                 iStores: _lightingStore.iStores,

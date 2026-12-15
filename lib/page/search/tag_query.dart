@@ -4,16 +4,76 @@ enum TagMode { all, any }
 
 // Each group represents one concept. The first entry is its Pixiv tag.
 const _groups = [
-  ['ガールズバンドクライ', 'GirlsBandCry', 'GBC', 'ガルクラ', '少女乐队的呐喊', '少女樂團吶喊吧'],
-  ['ぼっち・ざ・ろっく!', 'ぼっち・ざ・ろっく！', '孤独摇滚', '孤獨搖滾', 'BocchiTheRock'],
+  [
+    'ガールズバンドクライ',
+    'GirlsBandCry',
+    'GBC',
+    'ガルクラ',
+    '少女乐队的呐喊',
+    '少女樂團吶喊吧',
+    '少女樂隊的吶喊',
+    '少女乐团呐喊吧',
+  ],
+  ['ぼっち・ざ・ろっく!', 'ぼっち・ざ・ろっく！', '孤独摇滚', '孤獨搖滾', 'BocchiTheRock', 'BTR', 'ぼざろ'],
   ['原神', 'GenshinImpact'],
-  ['ブルーアーカイブ', 'ブルアカ', '碧蓝档案', '蔚蓝档案', 'BlueArchive'],
-  ['崩壊スターレイル', '崩坏星穹铁道', 'HonkaiStarRail'],
-  ['アークナイツ', '明日方舟', 'Arknights'],
+  ['ブルーアーカイブ', 'ブルアカ', '碧蓝档案', '蔚蓝档案', 'BlueArchive', '蔚藍檔案'],
+  ['崩壊スターレイル', '崩坏星穹铁道', 'HonkaiStarRail', '崩壊:スターレイル', '崩壞星穹鐵道', 'HSR'],
+  ['アークナイツ', '明日方舟', 'Arknights', '明日方舟手游'],
+  ['BanG_Dream!', 'BanGDream', 'バンドリ', '邦邦'],
+  ['けいおん!', 'K-ON!', '轻音少女', '輕音少女'],
+  ['プロセカ', 'ProjectSekai', '世界计划', '世界計畫', 'PJSK'],
+  ['初音ミク', '初音未来', '初音未來', 'HatsuneMiku'],
+  ['東方Project', '东方Project', 'TouhouProject', '東方', '东方'],
+  ['リコリス・リコイル', 'LycorisRecoil', '莉可丽丝', '莉可麗絲', 'リコリコ'],
+  ['学園アイドルマスター', '学マス', '学园偶像大师', 'GakuenIdolmaster'],
+  ['葬送のフリーレン', '葬送的芙莉莲', '葬送的芙莉蓮', 'FrierenBeyondJourneysEnd'],
+  ['井芹仁菜', 'IseriNina', 'NinaIseri'],
+  ['河原木桃香', 'KawaragiMomoka', 'MomokaKawaragi'],
+  ['安和すばる', '安和昴', 'AwaSubaru', 'SubaruAwa'],
+  ['トゲナシトゲアリ', 'TogenashiTogeari', 'トゲトゲ'],
 ];
 
-String _key(String input) =>
-    input.toLowerCase().replaceAll(RegExp(r'[\s_・:：-]'), '');
+final _spacing = RegExp(r'[\s_・:：!！‐‑–—-]');
+final _wide = RegExp(r'[！-～]');
+String _key(String input) => input
+    .replaceAllMapped(
+      _wide,
+      (m) => String.fromCharCode(m[0]!.codeUnitAt(0) - 0xfee0),
+    )
+    .toLowerCase()
+    .replaceAll(_spacing, '');
+
+String tagKey(String label) {
+  final key = _key(label.trim().replaceFirst(RegExp(r'^[#＃]'), ''));
+  return _concepts[key] ?? key;
+}
+
+final _concepts = {
+  for (final group in _groups)
+    for (final alias in group) _key(alias): _key(group.first),
+};
+
+/// Infer initials only for unambiguous multi-word Latin tags in this library.
+/// Never merge two titles just because they share an abbreviation.
+Map<String, String> inferInitials(Iterable<String> labels) {
+  final candidates = <String, Set<String>>{};
+  for (final label in labels) {
+    final words = label
+        .replaceAllMapped(RegExp(r'([a-z])([A-Z])'), (m) => '${m[1]} ${m[2]}')
+        .split(RegExp(r'[\s_-]+'));
+    if (words.length < 3 ||
+        words.length > 6 ||
+        words.any((w) => !RegExp(r'^[a-zA-Z]+$').hasMatch(w)))
+      continue;
+    final key = words.map((w) => w[0]).join().toLowerCase();
+    if (!_concepts.containsKey(key))
+      (candidates[key] ??= <String>{}).add(tagKey(label));
+  }
+  return {
+    for (final entry in candidates.entries)
+      if (entry.value.length == 1) entry.key: entry.value.single,
+  };
+}
 
 final _aliases = {
   for (final group in _groups)
@@ -21,7 +81,7 @@ final _aliases = {
 };
 
 List<String> tagAliases(String tag) {
-  final group = _aliases[_key(tag)];
+  final group = _aliases[tagKey(tag)];
   return group == null ? [tag] : {...group, tag}.toList();
 }
 
@@ -111,7 +171,13 @@ class TagQuery {
     final args = <String>[];
     String group(String term) {
       final labels = tagAliases(term).map((tag) => tag.toLowerCase()).toSet();
-      if (labels.contains('girlsbandcry')) labels.add('girls band cry');
+      if (labels.contains('girlsbandcry'))
+        labels.addAll([
+          'girls band cry',
+          'girls_band_cry',
+          'girls-band-cry',
+          'ｇｂｃ',
+        ]);
       args.addAll(labels);
       return '(' +
           List.filled(labels.length, 'instr($column, ?) > 0').join(' OR ') +
