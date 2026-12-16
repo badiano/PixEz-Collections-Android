@@ -1,4 +1,7 @@
 import 'dart:convert';
+import 'package:pixez/page/hello/recom/feed_preferences.dart';
+import 'package:pixez/er/prefer.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 import 'package:dio/dio.dart';
 import 'package:flutter_cache_manager_dio/flutter_cache_manager_dio.dart';
@@ -39,6 +42,134 @@ void main() {
     final database = await databaseFactory.openDatabase(path);
     await database.close();
     await databaseFactory.deleteDatabase(path);
+  });
+
+  test('discovery interval changes ranking without duplicating candidates', () {
+    final memory = FeedMemory(838);
+    final profile = HomeInterests(topics: TagQuery.parse('GBC'))
+      ..memory = memory;
+    final works = [
+      for (var i = 1; i <= 6; i++)
+        _artwork(i)
+          ..isBookmarked = false
+          ..tags = [Tags(name: i == 1 ? '冬天' : 'GBC')],
+    ];
+    for (final item in works) {
+      item.user.id = item.id;
+    }
+    expect(profile.rank(works, {}, 3).map((w) => w.id), [2, 3, 4]);
+    memory.style = FeedStyle.explore;
+    expect(profile.rank(works, {}, 3).map((w) => w.id), [2, 3, 1]);
+    memory.style = FeedStyle.focus;
+    expect(profile.rank(works, {}, 3).map((w) => w.id), [2, 3, 4]);
+  });
+
+  test('fresh feed and muted aliases never backfill excluded candidates', () {
+    final memory = FeedMemory(839)
+      ..fresh = true
+      ..remember([1]);
+    memory.mutedTags.add(tagKey('gbc'));
+    final profile = HomeInterests()
+      ..memory = memory
+      ..add([(id: 2, author: 8, tags: <String>[])], bookmarks: false);
+    final works = [
+      for (var i = 1; i <= 5; i++)
+        _artwork(i)
+          ..isBookmarked = false
+          ..tags = [
+            Tags(
+              name: i == 3 ? 'ガルクラ' : '冬天',
+              translatedName: i == 4 ? 'Girls Band Cry' : null,
+            ),
+          ],
+    ];
+    expect(profile.rank(works, {}, 5), [works.last]);
+    expect(profile.rank(works, {5}, 5), isEmpty);
+    memory.fresh = false;
+    expect(
+      profile.rank(works, {}, 5).map((w) => w.id),
+      unorderedEquals([1, 2, 5]),
+    );
+  });
+
+  testWidgets('feed settings persist per account and support cancellation', (
+    tester,
+  ) async {
+    SharedPreferences.setMockInitialValues({});
+    await Prefer.init();
+    final memory = FeedMemory(840);
+    await tester.pumpWidget(
+      _navigationApp(
+        pixez_ui.Scaffold(
+          body: pixez_ui.Builder(
+            builder: (context) => pixez_ui.TextButton(
+              onPressed: () => pixez_ui.showModalBottomSheet<bool>(
+                context: context,
+                isScrollControlled: true,
+                builder: (_) =>
+                    FeedPreferences(memory: memory, resolve: tagKey),
+              ),
+              child: const pixez_ui.Text('open'),
+            ),
+          ),
+        ),
+      ),
+    );
+    for (final cancel in [true, false]) {
+      await tester.tap(find.text('open'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('多探索'));
+      await tester.tap(find.text('优先看新面孔'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text(cancel ? '取消' : '应用并刷新'));
+      await tester.pumpAndSettle();
+      expect(memory.style, cancel ? FeedStyle.balanced : FeedStyle.explore);
+      expect(memory.fresh, !cancel);
+    }
+    memory.mutedTags.add(tagKey('gbc'));
+    await memory.save();
+    expect(FeedMemory(840).mutedTags, contains(tagKey('ガルクラ')));
+    expect(FeedMemory(840).style, FeedStyle.explore);
+    expect(FeedMemory(841).fresh, isFalse);
+    await memory.reset();
+    expect(FeedMemory(840).mutedTags, isEmpty);
+  });
+
+  testWidgets('tag picker groups aliases and saves only explicit choices', (
+    tester,
+  ) async {
+    final memory = FeedMemory(842);
+    await tester.pumpWidget(
+      _navigationApp(
+        pixez_ui.Scaffold(
+          body: pixez_ui.Builder(
+            builder: (context) => pixez_ui.TextButton(
+              onPressed: () => pixez_ui.showModalBottomSheet<bool>(
+                context: context,
+                isScrollControlled: true,
+                builder: (_) => FeedPreferences(
+                  memory: memory,
+                  resolve: tagKey,
+                  tags: const ['gbc', 'ガルクラ', '夜景'],
+                ),
+              ),
+              child: const pixez_ui.Text('open'),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.tap(find.text('open'));
+    await tester.pumpAndSettle();
+    expect(find.text('默认'), findsNWidgets(2));
+    await tester.tap(find.text('默认').first);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('不推荐').last);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('保存偏好'));
+    await tester.pumpAndSettle();
+    expect(memory.mutedTags, {tagKey('gbc')});
+    expect(memory.liked, isEmpty);
   });
 
   test(

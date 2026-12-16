@@ -15,6 +15,16 @@ import 'package:pixez/page/user/bookmark/bookmark_library_store.dart';
 
 typedef InterestSample = ({int id, int author, List<String> tags});
 
+enum FeedStyle {
+  focus('偏好优先', 12),
+  balanced('均衡', 6),
+  explore('多探索', 3);
+
+  const FeedStyle(this.label, this.interval);
+  final String label;
+  final int interval;
+}
+
 class FeedMemory {
   FeedMemory(this.viewer) {
     final data = jsonDecode(Prefer.getString(key) ?? '{}') as Map;
@@ -24,6 +34,11 @@ class FeedMemory {
     hidden.addAll((data['hidden'] as List? ?? []).cast<int>());
     less.addAll((data['less'] as List? ?? []).cast<int>());
     liked.addAll((data['liked'] as List? ?? []).cast<String>());
+    mutedTags.addAll((data['mutedTags'] as List? ?? []).cast<String>());
+    fresh = data['fresh'] == true;
+    style =
+        FeedStyle.values.where((e) => e.name == data['style']).firstOrNull ??
+        FeedStyle.balanced;
     prune();
   }
   final int viewer;
@@ -31,6 +46,9 @@ class FeedMemory {
   final seen = <int, int>{};
   final hidden = <int>{};
   final less = <int>{};
+  FeedStyle style = FeedStyle.balanced;
+  bool fresh = false;
+  final mutedTags = <String>{};
   final liked = <String>{};
   void prune() {
     final cutoff = DateTime.now()
@@ -60,6 +78,9 @@ class FeedMemory {
       'hidden': hidden.toList(),
       'less': less.toList(),
       'liked': liked.toList(),
+      'mutedTags': mutedTags.toList(),
+      'fresh': fresh,
+      'style': style.name,
     }),
   );
   Future<void> reset() {
@@ -67,6 +88,7 @@ class FeedMemory {
     hidden.clear();
     less.clear();
     liked.clear();
+    mutedTags.clear();
     return save();
   }
 }
@@ -107,14 +129,38 @@ class HomeInterests {
       (_authors[id] ?? 0) + (history?._authors[id] ?? 0);
   bool saved(int id) =>
       _saved.contains(id) || (history?._saved.contains(id) ?? false);
+  String concept(String name) => _resolve(tagKey(name));
+
+  Iterable<String> _workKeys(Illusts work) => work.tags.expand(
+    (tag) => [
+      concept(tag.name),
+      if (tag.translatedName != null) concept(tag.translatedName!),
+    ],
+  );
+
+  bool _liked(Illusts work) =>
+      memory != null &&
+      memory!.liked.isNotEmpty &&
+      _workKeys(work).any(memory!.liked.contains);
+
+  bool _allowed(Illusts work) {
+    final prefs = memory;
+    if (prefs == null) return true;
+    if (prefs.hidden.contains(work.id) ||
+        (prefs.fresh &&
+            (prefs.seen.containsKey(work.id) || _viewed.contains(work.id))))
+      return false;
+    return prefs.mutedTags.isEmpty ||
+        !_workKeys(work).any(prefs.mutedTags.contains);
+  }
+
   String reason(Illusts work) {
     if (topics.matches(work, TagLexicon(history?.links ?? links)))
       return '符合你的推荐标签';
+    if (_liked(work)) return '符合你选择多推荐的标签';
     if (_authorScore(work.user.id) > 0) return '你曾收藏或浏览这位作者的作品';
     for (final tag in work.tags) {
-      if (memory?.liked.contains(tagKey(tag.name)) == true)
-        return '你选择过多推荐「${tag.name}」';
-      if (_tagScore(tagKey(tag.name)) > 0)
+      if (_tagScore(concept(tag.name)) > 0)
         return '与你收藏或看过的作品有共同标签「${tag.name}」';
     }
     return '探索推荐 · 尝试不同题材';
@@ -172,9 +218,7 @@ class HomeInterests {
     final boost = topics.matches(work, TagLexicon(history?.links ?? links))
         ? 14.0
         : 0.0;
-    final like = work.tags.any(
-      (t) => memory?.liked.contains(tagKey(t.name)) == true,
-    );
+    final like = _liked(work);
     return boost +
         2 * author +
         affinity +
@@ -190,7 +234,7 @@ class HomeInterests {
             unique.add(work.id) &&
             !work.isBookmarked &&
             !saved(work.id) &&
-            !(memory?.hidden.contains(work.id) ?? false))
+            _allowed(work))
           (work: work, score: _score(work)),
     ];
     final result = <Illusts>[];
@@ -198,8 +242,8 @@ class HomeInterests {
     while (pool.isNotEmpty && result.length < limit) {
       var best = 0;
       var high = double.negativeInfinity;
-      // Reserve every sixth slot for discovery in Pixiv's original order.
-      final explore = result.length % 6 == 5;
+      final interval = memory?.style.interval ?? FeedStyle.balanced.interval;
+      final explore = (result.length + 1) % interval == 0;
       for (final (index, item) in pool.indexed) {
         final author = item.work.user.id;
         final recent = result.lastOrNull?.user.id == author;
@@ -228,6 +272,9 @@ class HomeRecommendations {
   HomeRecommendations(this.viewer, this.topics) : memory = FeedMemory(viewer);
   final FeedMemory memory;
   String reason(Illusts work) => _profile.reason(work);
+  String concept(String name) => _profile.concept(name);
+  bool excluded(Illusts work) =>
+      _profile._workKeys(work).any(memory.mutedTags.contains);
   static (int, int, Future<HomeInterests>)? _cached;
   Future<HomeInterests> _longTerm(BookmarkLibraryStore library) async {
     final revision = library.revision;
@@ -409,17 +456,6 @@ class HomeRecommendations {
         )
         .toList();
     final result = _profile.rank(candidates, _shown, max(24, original.length));
-    if (result.isEmpty) {
-      // Keep the feed scrollable if every available candidate was bookmarked.
-      final seen = {..._shown};
-      result.addAll(
-        candidates
-            .where(
-              (work) => !memory.hidden.contains(work.id) && seen.add(work.id),
-            )
-            .take(24),
-      );
-    }
     _shown.addAll(result.map((work) => work.id));
     memory.remember(result.map((work) => work.id));
     try {

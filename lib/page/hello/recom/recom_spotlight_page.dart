@@ -1,3 +1,4 @@
+import 'package:pixez/page/hello/recom/feed_preferences.dart';
 /*
  * Copyright (C) 2020. by perol_notsf, All rights reserved
  *
@@ -47,10 +48,12 @@ class RecomSpolightPage extends StatelessWidget {
   const RecomSpolightPage({super.key});
 
   @override
-  Widget build(BuildContext context) => Observer(builder: (_) {
-    final viewer = int.tryParse(accountStore.now?.userId ?? '');
-    return _HomeFeed(key: ValueKey(viewer), viewer: viewer);
-  });
+  Widget build(BuildContext context) => Observer(
+    builder: (_) {
+      final viewer = int.tryParse(accountStore.now?.userId ?? '');
+      return _HomeFeed(key: ValueKey(viewer), viewer: viewer);
+    },
+  );
 }
 
 class _HomeFeed extends StatefulWidget {
@@ -71,47 +74,146 @@ class _HomeFeedState extends State<_HomeFeed>
 
   HomeRecommendations? _personalSource;
 
+  Future<void> _preferences([Illusts? work]) async {
+    final source = _personalSource;
+    if (source == null) return;
+    final applied = await showModalBottomSheet<bool>(
+      context: context,
+      showDragHandle: true,
+      isScrollControlled: true,
+      useSafeArea: true,
+      builder: (_) => FeedPreferences(
+        memory: source.memory,
+        resolve: source.concept,
+        tags: work?.tags.map((t) => t.name).toList() ?? const [],
+      ),
+    );
+    if (applied != true || !mounted || source != _personalSource) return;
+    await source.memory.save();
+    if (_busy) await _pendingLoad;
+    if (!mounted || source != _personalSource) return;
+    if (work == null) {
+      await _switchMode(true, refresh: true);
+    } else {
+      runInAction(
+        () => _lightingStore.iStores.removeWhere(
+          (item) => item.illusts != null && source.excluded(item.illusts!),
+        ),
+      );
+      setState(() {});
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(const SnackBar(content: Text('已保存，后续推荐使用新偏好')));
+    }
+  }
+
   Future<void> _feedback(Illusts work, VoidCallback save) async {
-    final source=_personalSource;
-    if(source==null)return;
-    final memory=source.memory;
-    final action=await showModalBottomSheet<String>(context:context,showDragHandle:true,builder:(ctx)=>SafeArea(child:ListView(shrinkWrap:true,children:[
-      ListTile(title:const Text('为什么推荐给我'),subtitle:Text(source.reason(work))),
-      ListTile(leading:const Icon(Icons.download_outlined),title:const Text('保存作品'),onTap:()=>Navigator.pop(ctx,'save')),
-      if(work.tags.isNotEmpty) ListTile(leading:const Icon(Icons.thumb_up_outlined),title:const Text('多推荐类似作品'),onTap:()=>Navigator.pop(ctx,'like')),
-      ListTile(leading:const Icon(Icons.visibility_off_outlined),title:const Text('不感兴趣，隐藏这件作品'),onTap:()=>Navigator.pop(ctx,'hide')),
-      ListTile(leading:const Icon(Icons.person_remove_outlined),title:Text(memory.less.contains(work.user.id)?'恢复推荐此作者':'减少推荐此作者'),onTap:()=>Navigator.pop(ctx,'less')),
-      ListTile(leading:const Icon(Icons.restart_alt),title:const Text('重置推荐记录与反馈'),subtitle:const Text('保留收藏、浏览历史和推荐标签'),onTap:()=>Navigator.pop(ctx,'reset')),
-    ])));
-    if(!mounted||action==null||source!=_personalSource)return;
-    if(action=='save'){save();return;}
-    if(action=='reset'){
-      final ok=await showDialog<bool>(context:context,builder:(ctx)=>AlertDialog(title:const Text('清空推荐记录和反馈？'),actions:[
-        TextButton(onPressed:()=>Navigator.pop(ctx),child:const Text('取消')),
-        FilledButton(onPressed:()=>Navigator.pop(ctx,true),child:const Text('重置'))]));
-      if(ok!=true||!mounted)return;
+    final source = _personalSource;
+    if (source == null) return;
+    final memory = source.memory;
+    final action = await showModalBottomSheet<String>(
+      context: context,
+      showDragHandle: true,
+      builder: (ctx) => SafeArea(
+        child: ListView(
+          shrinkWrap: true,
+          children: [
+            ListTile(
+              title: const Text('为什么推荐给我'),
+              subtitle: Text(source.reason(work)),
+            ),
+            ListTile(
+              leading: const Icon(Icons.download_outlined),
+              title: const Text('保存作品'),
+              onTap: () => Navigator.pop(ctx, 'save'),
+            ),
+            if (work.tags.isNotEmpty)
+              ListTile(
+                leading: const Icon(Icons.thumb_up_outlined),
+                title: const Text('调整作品标签'),
+                onTap: () => Navigator.pop(ctx, 'like'),
+              ),
+            ListTile(
+              leading: const Icon(Icons.visibility_off_outlined),
+              title: const Text('不感兴趣，隐藏这件作品'),
+              onTap: () => Navigator.pop(ctx, 'hide'),
+            ),
+            ListTile(
+              leading: const Icon(Icons.person_remove_outlined),
+              title: Text(
+                memory.less.contains(work.user.id) ? '恢复推荐此作者' : '减少推荐此作者',
+              ),
+              onTap: () => Navigator.pop(ctx, 'less'),
+            ),
+            ListTile(
+              leading: const Icon(Icons.restart_alt),
+              title: const Text('重置推荐记录与反馈'),
+              subtitle: const Text('保留收藏、浏览历史和推荐标签'),
+              onTap: () => Navigator.pop(ctx, 'reset'),
+            ),
+          ],
+        ),
+      ),
+    );
+    if (!mounted || action == null || source != _personalSource) return;
+    if (action == 'save') {
+      save();
+      return;
+    }
+    if (action == 'like') {
+      await _preferences(work);
+      return;
+    }
+    if (action == 'reset') {
+      final ok = await showDialog<bool>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          title: const Text('清空推荐记录和反馈？'),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(ctx),
+              child: const Text('取消'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.pop(ctx, true),
+              child: const Text('重置'),
+            ),
+          ],
+        ),
+      );
+      if (ok != true || !mounted) return;
       await memory.reset();
-    }else{
-      if(action=='hide'){
+    } else {
+      if (action == 'hide') {
         memory.hidden.add(work.id);
-        runInAction(()=>_lightingStore.iStores.removeWhere((s)=>s.illusts?.id==work.id));
-      }else if(action=='like'){
-        memory.liked.addAll(work.tags.map((t)=>tagKey(t.name)).where(HomeInterests.specific).take(4));
-      }else if(!memory.less.remove(work.user.id)){
+        runInAction(
+          () => _lightingStore.iStores.removeWhere(
+            (s) => s.illusts?.id == work.id,
+          ),
+        );
+      } else if (!memory.less.remove(work.user.id)) {
         memory.less.add(work.user.id);
       }
       await memory.save();
     }
-    if(mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content:Text(action=='hide'?'已从个性化推荐隐藏':'偏好已更新，后续推荐生效')));
+    if (mounted)
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(action == 'hide' ? '已从个性化推荐隐藏' : '偏好已更新，后续推荐生效'),
+        ),
+      );
   }
 
   ApiForceSource _source() {
     final viewer = widget.viewer;
     final recommendations = _personal && viewer != null
-        ? HomeRecommendations(viewer, _topics) : null;
-    _personalSource=recommendations;
+        ? HomeRecommendations(viewer, _topics)
+        : null;
+    _personalSource = recommendations;
     return ApiForceSource(
-      futureGet: recommendations?.fetch ?? ((force) => apiClient.getRecommend(refresh: force)),
+      futureGet:
+          recommendations?.fetch ??
+          ((force) => apiClient.getRecommend(refresh: force)),
       preparePage: recommendations?.prepare,
       glanceKey: 'recom',
     );
@@ -122,7 +224,9 @@ class _HomeFeedState extends State<_HomeFeed>
     if (_busy || !mounted) return;
     setState(() => _busy = true);
     try {
-      _pendingLoad = more ? _lightingStore.fetchNext() : _lightingStore.fetch(force: true);
+      _pendingLoad = more
+          ? _lightingStore.fetchNext()
+          : _lightingStore.fetch(force: true);
       await _pendingLoad;
     } finally {
       if (mounted) setState(() => _busy = false);
@@ -177,7 +281,9 @@ class _HomeFeedState extends State<_HomeFeed>
   void initState() {
     _scrollController = ScrollController();
     _easyRefreshController = EasyRefreshController(
-        controlFinishLoad: true, controlFinishRefresh: true);
+      controlFinishLoad: true,
+      controlFinishRefresh: true,
+    );
     _recomUserStore = RecomUserStore(null);
     spotlightStore = SpotlightStore(null);
     _topics = TagQuery.parse(Prefer.getString(_topicsKey) ?? "");
@@ -221,7 +327,7 @@ class _HomeFeedState extends State<_HomeFeed>
               automaticallyImplyLeading: false,
               // backgroundColor: Theme.of(context).canvasColor,
               title: Text(""),
-            )
+            ),
           ],
           body: ListView(),
         ),
@@ -237,17 +343,17 @@ class _HomeFeedState extends State<_HomeFeed>
           onLoad: () async {
             await _load(more: true);
           },
-          childBuilder: (context, physics) => Observer(
-            builder: (context) => _buildWaterFall(context, physics),
-          ),
+          childBuilder: (context, physics) =>
+              Observer(builder: (context) => _buildWaterFall(context, physics)),
         ),
       ],
     );
   }
 
   Widget _buildWaterFall(BuildContext context, ScrollPhysics physics) {
-    _lightingStore.iStores
-        .removeWhere((element) => element.illusts!.hateByUser());
+    _lightingStore.iStores.removeWhere(
+      (element) => element.illusts!.hateByUser(),
+    );
     return NotificationListener<ScrollNotification>(
       onNotification: (ScrollNotification notification) {
         ScrollMetrics metrics = notification.metrics;
@@ -265,12 +371,8 @@ class _HomeFeedState extends State<_HomeFeed>
           SliverToBoxAdapter(
             child: Container(height: MediaQuery.of(context).padding.top),
           ),
-          SliverToBoxAdapter(
-            child: _buildFirstRow(context),
-          ),
-          SliverToBoxAdapter(
-            child: _buidTagSpotlightRow(context),
-          ),
+          SliverToBoxAdapter(child: _buildFirstRow(context)),
+          SliverToBoxAdapter(child: _buidTagSpotlightRow(context)),
           SliverToBoxAdapter(
             child: _buildSecondRow(context, I18n.of(context).recommend_for_you),
           ),
@@ -278,37 +380,55 @@ class _HomeFeedState extends State<_HomeFeed>
             SliverToBoxAdapter(
               child: Padding(
                 padding: const EdgeInsets.fromLTRB(12, 0, 12, 6),
-                child: Align(
-                  alignment: Alignment.centerLeft,
-                  child: ActionChip(
-                    avatar: const Icon(Icons.tune, size: 18),
-                    onPressed: _chooseTopics,
-                    label: Text(
-                      !_personal || _topics.terms.isEmpty
-                          ? '设置推荐标签' : _topics.display,
-                      maxLines: 1, overflow: TextOverflow.ellipsis,
+                child: Wrap(
+                  spacing: 8,
+                  children: [
+                    if (_personalSource != null)
+                      ActionChip(
+                        avatar: const Icon(
+                          Icons.dashboard_customize_outlined,
+                          size: 18,
+                        ),
+                        label: Text(
+                          '偏好 · ${_personalSource!.memory.style.label}',
+                        ),
+                        onPressed: () => _preferences(),
+                      ),
+                    ActionChip(
+                      avatar: const Icon(Icons.tune, size: 18),
+                      onPressed: _chooseTopics,
+                      label: Text(
+                        !_personal || _topics.terms.isEmpty
+                            ? '设置推荐标签'
+                            : _topics.display,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                      ),
                     ),
-                  ),
+                  ],
                 ),
               ),
             ),
           if (_busy && _lightingStore.iStores.isEmpty)
             const SliverToBoxAdapter(child: LinearProgressIndicator()),
-          _buildWaterfall(context, MediaQuery.of(context).orientation)
+          _buildWaterfall(context, MediaQuery.of(context).orientation),
         ],
       ),
     );
   }
 
   int _buildSliderValue(BuildContext context, Orientation orientation) {
-    final currentValue = (orientation == Orientation.portrait
-            ? userSetting.crossAdapterWidth
-            : userSetting.hCrossAdapterWidth)
-        .toDouble();
+    final currentValue =
+        (orientation == Orientation.portrait
+                ? userSetting.crossAdapterWidth
+                : userSetting.hCrossAdapterWidth)
+            .toDouble();
     var nowAdaptWidth = max(currentValue, 50.0);
     nowAdaptWidth = min(nowAdaptWidth, 2160);
-    return max((MediaQuery.of(context).size.width / nowAdaptWidth), 1.0)
-        .toInt();
+    return max(
+      (MediaQuery.of(context).size.width / nowAdaptWidth),
+      1.0,
+    ).toInt();
   }
 
   Widget _buildWaterfall(BuildContext context, Orientation orientation) {
@@ -327,12 +447,16 @@ class _HomeFeedState extends State<_HomeFeed>
             gridDelegate: SliverWaterfallFlowDelegateWithFixedCrossAxisCount(
               crossAxisCount: count,
             ),
-            delegate:
-                SliverChildBuilderDelegate((BuildContext context, int index) {
-              final item=_lightingStore.iStores[index];
+            delegate: SliverChildBuilderDelegate((
+              BuildContext context,
+              int index,
+            ) {
+              final item = _lightingStore.iStores[index];
               return IllustCard(
-                key:ValueKey(item.illusts?.id),
-                feedback:_personalSource==null ? null : (save)=>_feedback(item.illusts!,save),
+                key: ValueKey(item.illusts?.id),
+                feedback: _personalSource == null
+                    ? null
+                    : (save) => _feedback(item.illusts!, save),
                 lightingStore: _lightingStore,
                 store: _lightingStore.iStores[index],
                 iStores: _lightingStore.iStores,
@@ -340,43 +464,61 @@ class _HomeFeedState extends State<_HomeFeed>
             }, childCount: _lightingStore.iStores.length),
           )
         : (_lightingStore.errorMessage?.isNotEmpty == true
-            ? SliverToBoxAdapter(
-                child: Container(
-                  child: Column(
-                    mainAxisSize: MainAxisSize.max,
-                    mainAxisAlignment: MainAxisAlignment.center,
-                    crossAxisAlignment: CrossAxisAlignment.center,
-                    children: <Widget>[
-                      Container(
-                        height: 50,
-                      ),
-                      Padding(
-                        padding: const EdgeInsets.all(8.0),
-                        child: Text(':(',
-                            style: Theme.of(context).textTheme.headlineMedium),
-                      ),
-                      TextButton(
+              ? SliverToBoxAdapter(
+                  child: Container(
+                    child: Column(
+                      mainAxisSize: MainAxisSize.max,
+                      mainAxisAlignment: MainAxisAlignment.center,
+                      crossAxisAlignment: CrossAxisAlignment.center,
+                      children: <Widget>[
+                        Container(height: 50),
+                        Padding(
+                          padding: const EdgeInsets.all(8.0),
+                          child: Text(
+                            ':(',
+                            style: Theme.of(context).textTheme.headlineMedium,
+                          ),
+                        ),
+                        TextButton(
                           onPressed: () {
                             _load();
                           },
-                          child: Text(I18n.of(context).retry)),
-                      Padding(
+                          child: Text(I18n.of(context).retry),
+                        ),
+                        Padding(
                           padding: const EdgeInsets.all(16.0),
                           child: Text(
                             (_lightingStore.errorMessage?.contains("400") ==
                                     true
                                 ? '${I18n.of(context).error_400_hint}\n ${_lightingStore.errorMessage}'
                                 : '${_lightingStore.errorMessage}'),
-                          ))
-                    ],
+                          ),
+                        ),
+                      ],
+                    ),
                   ),
-                ),
-              )
-            : SliverToBoxAdapter(
-                child: Container(
-                  height: 30,
-                ),
-              ));
+                )
+              : SliverToBoxAdapter(
+                  child: _busy || !_personal
+                      ? const SizedBox(height: 30)
+                      : Padding(
+                          padding: const EdgeInsets.all(24),
+                          child: Column(
+                            children: [
+                              const Text('这批没有符合偏好的新作品'),
+                              if (_lightingStore.nextUrl?.isNotEmpty == true)
+                                TextButton(
+                                  onPressed: () => _load(more: true),
+                                  child: const Text('继续加载下一批'),
+                                ),
+                              TextButton(
+                                onPressed: () => _preferences(),
+                                child: const Text('调整推荐偏好'),
+                              ),
+                            ],
+                          ),
+                        ),
+                ));
   }
 
   Widget _buidTagSpotlightRow(BuildContext context) {
@@ -394,46 +536,55 @@ class _HomeFeedState extends State<_HomeFeed>
                   clipBehavior: Clip.antiAlias,
                   margin: EdgeInsets.symmetric(horizontal: 8.0),
                   shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.all(Radius.circular(8.0))),
+                    borderRadius: BorderRadius.all(Radius.circular(8.0)),
+                  ),
                   child: Hero(
                     tag: "spotlight_image_${spotlight.hashCode}",
                     child: Material(
                       color: Colors.transparent,
                       child: InkWell(
                         onTap: () {
-                          Navigator.of(context).push(MaterialPageRoute(
+                          Navigator.of(context).push(
+                            MaterialPageRoute(
                               builder: (BuildContext context) {
-                            return SoupPage(
-                              url: spotlight.articleUrl,
-                              spotlight: spotlight,
-                              heroTag: 'spotlight_image_${spotlight.hashCode}',
-                            );
-                          }));
+                                return SoupPage(
+                                  url: spotlight.articleUrl,
+                                  spotlight: spotlight,
+                                  heroTag:
+                                      'spotlight_image_${spotlight.hashCode}',
+                                );
+                              },
+                            ),
+                          );
                         },
                         child: Container(
-                            width: expectCardWidget,
-                            height: expectCardHeight,
-                            decoration: BoxDecoration(
-                                image: DecorationImage(
-                                    fit: BoxFit.cover,
-                                    image: PixivProvider.url(
-                                        spotlight.thumbnail))),
-                            child: Container(
-                                child: Align(
+                          width: expectCardWidget,
+                          height: expectCardHeight,
+                          decoration: BoxDecoration(
+                            image: DecorationImage(
+                              fit: BoxFit.cover,
+                              image: PixivProvider.url(spotlight.thumbnail),
+                            ),
+                          ),
+                          child: Container(
+                            child: Align(
                               alignment: Alignment.bottomCenter,
                               child: Container(
                                 decoration: BoxDecoration(
-                                    gradient: LinearGradient(
-                                  begin: Alignment.topCenter,
-                                  end: Alignment.bottomCenter,
-                                  colors: [
-                                    Colors.black.withValues(alpha: 0.0),
-                                    Colors.black.withValues(alpha: 0.5),
-                                  ],
-                                )),
+                                  gradient: LinearGradient(
+                                    begin: Alignment.topCenter,
+                                    end: Alignment.bottomCenter,
+                                    colors: [
+                                      Colors.black.withValues(alpha: 0.0),
+                                      Colors.black.withValues(alpha: 0.5),
+                                    ],
+                                  ),
+                                ),
                                 child: Padding(
                                   padding: const EdgeInsets.symmetric(
-                                      horizontal: 8.0, vertical: 8.0),
+                                    horizontal: 8.0,
+                                    vertical: 8.0,
+                                  ),
                                   child: Row(
                                     mainAxisSize: MainAxisSize.max,
                                     children: [
@@ -458,7 +609,9 @@ class _HomeFeedState extends State<_HomeFeed>
                                   ),
                                 ),
                               ),
-                            ))),
+                            ),
+                          ),
+                        ),
                       ),
                     ),
                   ),
@@ -482,9 +635,10 @@ class _HomeFeedState extends State<_HomeFeed>
               child: Text(
                 I18n.of(context).spotlight,
                 style: TextStyle(
-                    fontWeight: FontWeight.bold,
-                    fontSize: 24.0,
-                    color: Theme.of(context).textTheme.titleLarge!.color),
+                  fontWeight: FontWeight.bold,
+                  fontSize: 24.0,
+                  color: Theme.of(context).textTheme.titleLarge!.color,
+                ),
               ),
               padding: EdgeInsets.only(left: 20.0, bottom: 10.0),
             ),
@@ -496,14 +650,17 @@ class _HomeFeedState extends State<_HomeFeed>
                 style: Theme.of(context).textTheme.bodySmall,
               ),
               onPressed: () {
-                Navigator.of(context)
-                    .push(MaterialPageRoute(builder: (BuildContext context) {
-                  return SpotLightPage();
-                }));
+                Navigator.of(context).push(
+                  MaterialPageRoute(
+                    builder: (BuildContext context) {
+                      return SpotLightPage();
+                    },
+                  ),
+                );
               },
             ),
             padding: EdgeInsets.all(8.0),
-          )
+          ),
         ],
       ),
     );
@@ -531,15 +688,29 @@ class _HomeFeedState extends State<_HomeFeed>
             tooltip: '推荐方式',
             onSelected: _switchMode,
             itemBuilder: (_) => [
-              CheckedPopupMenuItem(value: true, checked: _personal, child: const Text('个性化推荐')),
-              CheckedPopupMenuItem(value: false, checked: !_personal, child: const Text('Pixiv 原推荐')),
+              CheckedPopupMenuItem(
+                value: true,
+                checked: _personal,
+                child: const Text('个性化推荐'),
+              ),
+              CheckedPopupMenuItem(
+                value: false,
+                checked: !_personal,
+                child: const Text('Pixiv 原推荐'),
+              ),
             ],
             child: Padding(
               padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 12),
-              child: Row(mainAxisSize: MainAxisSize.min, children: [
-                Text(_personal ? '个性化' : '原推荐', style: Theme.of(context).textTheme.labelLarge),
-                const Icon(Icons.arrow_drop_down, size: 20),
-              ]),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Text(
+                    _personal ? '个性化' : '原推荐',
+                    style: Theme.of(context).textTheme.labelLarge,
+                  ),
+                  const Icon(Icons.arrow_drop_down, size: 20),
+                ],
+              ),
             ),
           ),
       ],
