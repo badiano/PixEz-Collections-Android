@@ -3,6 +3,7 @@ import 'package:cupertino_ui/cupertino_ui.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:pixez/er/leader.dart';
 import 'package:pixez/page/search/tag_query.dart';
+import 'package:pixez/page/search/tag_controls.dart';
 import 'package:pixez/i18n.dart';
 import 'package:pixez/lighting/lighting_store.dart';
 import 'package:pixez/main.dart';
@@ -10,15 +11,7 @@ import 'package:pixez/network/api_client.dart';
 import 'package:pixez/page/novel/component/novel_lighting_list.dart';
 import 'package:pixez/page/novel/search/novel_search_page.dart';
 
-enum SearchDatePreset {
-  none,
-  day1,
-  week1,
-  month1,
-  month6,
-  year1,
-  custom,
-}
+enum SearchDatePreset { none, day1, week1, month1, month6, year1, custom }
 
 class NovelResultList extends StatefulWidget {
   final String word;
@@ -32,8 +25,7 @@ class NovelResultList extends StatefulWidget {
 class _NovelResultListState extends State<NovelResultList> {
   @override
   void initState() {
-    futureGet = ApiForceSource(
-        futureGet: (bool e) => apiClient.getSearchNovel(_searchWord));
+    _changeQueryParams();
     super.initState();
   }
 
@@ -48,7 +40,9 @@ class _NovelResultListState extends State<NovelResultList> {
               InkWell(
                 onTap: () {
                   Leader.push(
-                      context, NovelSearchPage(initialQuery: widget.word));
+                    context,
+                    NovelSearchPage(initialQuery: widget.word),
+                  );
                 },
                 child: Container(
                   width: MediaQuery.of(context).size.width * 2 / 3,
@@ -56,10 +50,7 @@ class _NovelResultListState extends State<NovelResultList> {
                     alignment: Alignment.centerLeft,
                     child: Padding(
                       padding: EdgeInsets.only(left: 16.0),
-                      child: Text(
-                        widget.word,
-                        textAlign: TextAlign.center,
-                      ),
+                      child: Text(widget.word, textAlign: TextAlign.center),
                     ),
                   ),
                 ),
@@ -71,18 +62,22 @@ class _NovelResultListState extends State<NovelResultList> {
                     _buildDateRangeButton(),
                     _buildStar(),
                     IconButton(
-                        icon: Icon(Icons.filter_alt_outlined),
-                        onPressed: () {
-                          _buildShowBottomSheet(context);
-                          // _showMaterialBottom();
-                        }),
+                      icon: Icon(Icons.filter_alt_outlined),
+                      onPressed: () {
+                        _buildShowBottomSheet(context);
+                        // _showMaterialBottom();
+                      },
+                    ),
                   ],
                 ),
-              )
+              ),
             ],
           ),
           Expanded(
-            child: NovelLightingList(futureGet: () => futureGet.fetch(false)),
+            child: NovelLightingList(
+              key: ObjectKey(futureGet),
+              futureGet: () => futureGet.fetch(false),
+            ),
           ),
         ],
       ),
@@ -109,12 +104,10 @@ class _NovelResultListState extends State<NovelResultList> {
     "partial_match_for_tags",
     "exact_match_for_tags",
     "text",
-    "keyword"
+    "keyword",
   ];
   String searchTarget = search_target[0];
   String selectSort = "date_desc";
-  String get _searchWord => searchTarget.endsWith('_for_tags')
-      ? TagQuery.parse(widget.word).pixiv : widget.word;
   int selectStarNum = 0;
 
   String _getDatePresetLabel(BuildContext context, SearchDatePreset preset) {
@@ -153,25 +146,25 @@ class _NovelResultListState extends State<NovelResultList> {
           _dateTimeRange = switch (preset) {
             SearchDatePreset.none => null,
             SearchDatePreset.day1 => DateTimeRange(
-                start: now.subtract(const Duration(days: 1)),
-                end: now,
-              ),
+              start: now.subtract(const Duration(days: 1)),
+              end: now,
+            ),
             SearchDatePreset.week1 => DateTimeRange(
-                start: now.subtract(const Duration(days: 7)),
-                end: now,
-              ),
+              start: now.subtract(const Duration(days: 7)),
+              end: now,
+            ),
             SearchDatePreset.month1 => DateTimeRange(
-                start: now.subtract(const Duration(days: 30)),
-                end: now,
-              ),
+              start: now.subtract(const Duration(days: 30)),
+              end: now,
+            ),
             SearchDatePreset.month6 => DateTimeRange(
-                start: now.subtract(const Duration(days: 180)),
-                end: now,
-              ),
+              start: now.subtract(const Duration(days: 180)),
+              end: now,
+            ),
             SearchDatePreset.year1 => DateTimeRange(
-                start: now.subtract(const Duration(days: 365)),
-                end: now,
-              ),
+              start: now.subtract(const Duration(days: 365)),
+              end: now,
+            ),
             SearchDatePreset.custom => _dateTimeRange,
           };
         });
@@ -192,12 +185,13 @@ class _NovelResultListState extends State<NovelResultList> {
 
   Future _buildShowDateRange(BuildContext context) async {
     DateTimeRange? dateTimeRange = await showDateRangePicker(
-        context: context,
-        initialDateRange: _dateTimeRange,
-        firstDate: DateTime.fromMillisecondsSinceEpoch(
-            DateTime.now().millisecondsSinceEpoch -
-                (24 * 60 * 60 * 365 * 1000 * 8)),
-        lastDate: DateTime.now());
+      context: context,
+      initialDateRange: _dateTimeRange,
+      firstDate: DateTime.fromMillisecondsSinceEpoch(
+        DateTime.now().millisecondsSinceEpoch - (24 * 60 * 60 * 365 * 1000 * 8),
+      ),
+      lastDate: DateTime.now(),
+    );
     if (dateTimeRange != null) {
       _dateTimeRange = dateTimeRange;
       setState(() {
@@ -209,147 +203,139 @@ class _NovelResultListState extends State<NovelResultList> {
   late ApiForceSource futureGet;
   var _starValue = 0;
 
-  _changeQueryParams() {
-    if (_starValue == 0)
-      futureGet = ApiForceSource(
-          futureGet: (bool e) => apiClient.getSearchNovel(_searchWord,
-              search_target: searchTarget,
-              sort: selectSort,
-              start_date: _dateTimeRange?.start,
-              end_date: _dateTimeRange?.end));
-    else
-      futureGet = ApiForceSource(
-          futureGet: (bool e) => apiClient.getSearchNovel(
-              '$_searchWord ${_starValue}users入り',
-              search_target: searchTarget,
-              sort: selectSort,
-              start_date: _dateTimeRange?.start,
-              end_date: _dateTimeRange?.end));
+  void _changeQueryParams() {
+    final word = widget.word;
+    final target = searchTarget;
+    futureGet = ApiForceSource(
+      futureGet: (_) async {
+        final text = target.endsWith('_for_tags')
+            ? TagQuery.parse(word).remote(await searchLexicon())
+            : word;
+        return apiClient.getSearchNovel(
+          _starValue == 0 ? text : '$text ${_starValue}users入り',
+          search_target: target,
+          sort: selectSort,
+          start_date: _dateTimeRange?.start,
+          end_date: _dateTimeRange?.end,
+        );
+      },
+    );
   }
 
   void _buildShowBottomSheet(BuildContext context) {
     showModalBottomSheet(
-        context: context,
-        shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.vertical(top: Radius.circular(8.0))),
-        builder: (context) {
-          return StatefulBuilder(builder: (_, setS) {
+      context: context,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(8.0)),
+      ),
+      builder: (context) {
+        return StatefulBuilder(
+          builder: (_, setS) {
             return SafeArea(
               child: Container(
-                  width: MediaQuery.of(context).size.width,
-                  child: Column(
-                    mainAxisSize: MainAxisSize.min,
-                    crossAxisAlignment: CrossAxisAlignment.center,
-                    children: <Widget>[
-                      Row(
-                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                        children: <Widget>[
-                          TextButton(
-                              onPressed: () {},
-                              child: Text(I18n.of(context).filter,
-                                  style: TextStyle(
-                                      color: Theme.of(context)
-                                          .colorScheme
-                                          .secondary))),
-                          TextButton(
-                              onPressed: () {
-                                setState(() {
-                                  _changeQueryParams();
-                                });
+                width: MediaQuery.of(context).size.width,
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.center,
+                  children: <Widget>[
+                    Row(
+                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                      children: <Widget>[
+                        TextButton(
+                          onPressed: () {},
+                          child: Text(
+                            I18n.of(context).filter,
+                            style: TextStyle(
+                              color: Theme.of(context).colorScheme.secondary,
+                            ),
+                          ),
+                        ),
+                        TextButton(
+                          onPressed: () {
+                            setState(() {
+                              _changeQueryParams();
+                            });
+                            Navigator.of(context).pop();
+                          },
+                          child: Text(
+                            I18n.of(context).apply,
+                            style: TextStyle(
+                              color: Theme.of(context).colorScheme.secondary,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                    Padding(
+                      padding: const EdgeInsets.all(8.0),
+                      child: SizedBox(
+                        width: double.infinity,
+                        child: CupertinoSlidingSegmentedControl(
+                          groupValue: search_target.indexOf(searchTarget),
+                          children: <int, Widget>{
+                            0: Text(
+                              I18n.of(context).partial_match_for_tag,
+                              maxLines: 1,
+                            ),
+                            1: Text(
+                              I18n.of(context).exact_match_for_tag,
+                              maxLines: 1,
+                            ),
+                            2: Text(I18n.of(context).text, maxLines: 1),
+                            3: Text(I18n.of(context).key_word, maxLines: 1),
+                          },
+                          onValueChanged: (int? index) {
+                            setS(() {
+                              searchTarget = search_target[index!];
+                            });
+                          },
+                        ),
+                      ),
+                    ),
+                    Padding(
+                      padding: const EdgeInsets.all(8.0),
+                      child: SizedBox(
+                        width: double.infinity,
+                        child: CupertinoSlidingSegmentedControl(
+                          groupValue: sort.indexOf(selectSort),
+                          children: <int, Widget>{
+                            0: Text(I18n.of(context).date_desc, maxLines: 1),
+                            1: Text(I18n.of(context).date_asc, maxLines: 1),
+                            2: Text(I18n.of(context).popular_desc, maxLines: 1),
+                          },
+                          onValueChanged: (int? index) {
+                            if (accountStore.now != null && index == 2) {
+                              if (accountStore.now!.isPremium == 0) {
+                                BotToast.showText(text: 'not premium');
                                 Navigator.of(context).pop();
-                              },
-                              child: Text(I18n.of(context).apply,
-                                  style: TextStyle(
-                                      color: Theme.of(context)
-                                          .colorScheme
-                                          .secondary))),
-                        ],
-                      ),
-                      Padding(
-                        padding: const EdgeInsets.all(8.0),
-                        child: SizedBox(
-                          width: double.infinity,
-                          child: CupertinoSlidingSegmentedControl(
-                            groupValue: search_target.indexOf(searchTarget),
-                            children: <int, Widget>{
-                              0: Text(
-                                I18n.of(context).partial_match_for_tag,
-                                maxLines: 1,
-                              ),
-                              1: Text(
-                                I18n.of(context).exact_match_for_tag,
-                                maxLines: 1,
-                              ),
-                              2: Text(
-                                I18n.of(context).text,
-                                maxLines: 1,
-                              ),
-                              3: Text(
-                                I18n.of(context).key_word,
-                                maxLines: 1,
-                              ),
-                            },
-                            onValueChanged: (int? index) {
-                              setS(() {
-                                searchTarget = search_target[index!];
-                              });
-                            },
-                          ),
-                        ),
-                      ),
-                      Padding(
-                        padding: const EdgeInsets.all(8.0),
-                        child: SizedBox(
-                          width: double.infinity,
-                          child: CupertinoSlidingSegmentedControl(
-                            groupValue: sort.indexOf(selectSort),
-                            children: <int, Widget>{
-                              0: Text(
-                                I18n.of(context).date_desc,
-                                maxLines: 1,
-                              ),
-                              1: Text(
-                                I18n.of(context).date_asc,
-                                maxLines: 1,
-                              ),
-                              2: Text(
-                                I18n.of(context).popular_desc,
-                                maxLines: 1,
-                              ),
-                            },
-                            onValueChanged: (int? index) {
-                              if (accountStore.now != null && index == 2) {
-                                if (accountStore.now!.isPremium == 0) {
-                                  BotToast.showText(text: 'not premium');
-                                  Navigator.of(context).pop();
-                                  return;
-                                }
+                                return;
                               }
-                              setS(() {
-                                selectSort = sort[index!];
-                              });
-                            },
-                          ),
+                            }
+                            setS(() {
+                              selectSort = sort[index!];
+                            });
+                          },
                         ),
                       ),
-                      Container(
-                        height: 16,
-                      )
-                    ],
-                  )),
+                    ),
+                    Container(height: 16),
+                  ],
+                ),
+              ),
             );
-          });
-        });
+          },
+        );
+      },
+    );
   }
 
   Widget _buildStar() {
     return PopupMenuButton(
       initialValue: _starValue,
-      child: Icon(
-        Icons.sort,
-      ),
+      child: Icon(Icons.sort),
       shape: const RoundedRectangleBorder(
-          borderRadius: BorderRadius.all(Radius.circular(16.0))),
+        borderRadius: BorderRadius.all(Radius.circular(16.0)),
+      ),
       itemBuilder: (context) {
         return starNum.map((int value) {
           if (value > 0) {

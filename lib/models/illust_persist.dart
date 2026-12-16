@@ -35,14 +35,15 @@ class IllustPersist {
   String? title;
   int time;
 
-  IllustPersist(
-      {this.id,
-      required this.illustId,
-      required this.userId,
-      required this.pictureUrl,
-      required this.time,
-      required this.title,
-      required this.userName});
+  IllustPersist({
+    this.id,
+    required this.illustId,
+    required this.userId,
+    required this.pictureUrl,
+    required this.time,
+    required this.title,
+    required this.userName,
+  });
 
   factory IllustPersist.fromJson(Map<String, dynamic> json) =>
       _$IllustPersistFromJson(json);
@@ -111,45 +112,71 @@ create table $tableIllustPersist (
   void _addRecommendationFields(Batch batch) {
     batch.execute('ALTER TABLE $tableIllustPersist ADD viewer_id INTEGER');
     batch.execute('ALTER TABLE $tableIllustPersist ADD viewed_tags TEXT');
-    batch.execute('CREATE INDEX history_recent ON $tableIllustPersist(time DESC)');
+    batch.execute(
+      'CREATE INDEX history_recent ON $tableIllustPersist(time DESC)',
+    );
+  }
+
+  Future<Set<int>> viewedIds(int viewer, {required bool includeLegacy}) async {
+    final rows = await db.query(
+      tableIllustPersist,
+      columns: [cillust_id],
+      where: includeLegacy
+          ? 'viewer_id = ? OR viewer_id IS NULL'
+          : 'viewer_id = ?',
+      whereArgs: [viewer],
+    );
+    return rows.map((row) => row[cillust_id] as int).toSet();
   }
 
   Future<List<({int id, int author, List<String> tags})>> recentViews(
-    int viewer, {required bool includeLegacy}
-  ) async {
-    final rows = await db.query(tableIllustPersist,
+    int viewer, {
+    required bool includeLegacy,
+  }) async {
+    final rows = await db.query(
+      tableIllustPersist,
       columns: [cillust_id, cuser_id, 'viewed_tags'],
-      where: includeLegacy ? 'viewer_id = ? OR viewer_id IS NULL' : 'viewer_id = ?',
+      where: includeLegacy
+          ? 'viewer_id = ? OR viewer_id IS NULL'
+          : 'viewer_id = ?',
       whereArgs: [viewer],
       orderBy: 'time DESC',
       limit: 200,
     );
     return [
       for (final row in rows)
-        (id: row[cillust_id] as int, author: row[cuser_id] as int,
-         tags: (row['viewed_tags'] as String?)?.split('\n') ?? <String>[]),
+        (
+          id: row[cillust_id] as int,
+          author: row[cuser_id] as int,
+          tags: (row['viewed_tags'] as String?)?.split('\n') ?? <String>[],
+        ),
     ];
   }
 
-  Future<IllustPersist> insert(IllustPersist todo, {int? viewer, Iterable<String>? tags}) async {
+  Future<IllustPersist> insert(
+    IllustPersist todo, {
+    int? viewer,
+    Iterable<String>? tags,
+  }) async {
     final result = await getAccount(todo.illustId);
     if (result != null) {
       todo.id = result.id;
     }
     todo.id = await db.insert(tableIllustPersist, {
-        ...todo.toJson(),
-        'viewer_id': viewer,
-        'viewed_tags': tags?.join('\n'),
-      },
-        conflictAlgorithm: ConflictAlgorithm.replace);
+      ...todo.toJson(),
+      'viewer_id': viewer,
+      'viewed_tags': tags?.join('\n'),
+    }, conflictAlgorithm: ConflictAlgorithm.replace);
     return todo;
   }
 
   Future<IllustPersist?> getAccount(int illust_id) async {
-    List<Map<String, dynamic>> maps = await db.query(tableIllustPersist,
-        columns: [cid, cillust_id, cuser_id, cpicture_url, ctime],
-        where: '$cillust_id = ?',
-        whereArgs: [illust_id]);
+    List<Map<String, dynamic>> maps = await db.query(
+      tableIllustPersist,
+      columns: [cid, cillust_id, cuser_id, cpicture_url, ctime],
+      where: '$cillust_id = ?',
+      whereArgs: [illust_id],
+    );
     if (maps.length > 0) {
       return IllustPersist.fromJson(maps.first);
     }
@@ -158,19 +185,21 @@ create table $tableIllustPersist (
 
   Future<List<IllustPersist>> getLikeIllusts(String word) async {
     List<IllustPersist> result = [];
-    List<Map<String, dynamic>> maps = await db.query(tableIllustPersist,
-        columns: [
-          cid,
-          cillust_id,
-          cuser_id,
-          cpicture_url,
-          ctime,
-          cuser_name,
-          ctitle
-        ],
-        where: '$ctitle LIKE ? or $cuser_name LIKE ?',
-        whereArgs: ["%${word}%", "%${word}%"],
-        orderBy: ctime);
+    List<Map<String, dynamic>> maps = await db.query(
+      tableIllustPersist,
+      columns: [
+        cid,
+        cillust_id,
+        cuser_id,
+        cpicture_url,
+        ctime,
+        cuser_name,
+        ctitle,
+      ],
+      where: '$ctitle LIKE ? or $cuser_name LIKE ?',
+      whereArgs: ["%${word}%", "%${word}%"],
+      orderBy: ctime,
+    );
 
     if (maps.length > 0) {
       maps.forEach((f) {
@@ -182,17 +211,19 @@ create table $tableIllustPersist (
 
   Future<List<IllustPersist>> getAllAccount() async {
     List<IllustPersist> result = [];
-    List<Map<String, dynamic>> maps = await db.query(tableIllustPersist,
-        columns: [
-          cid,
-          cillust_id,
-          cuser_id,
-          cpicture_url,
-          ctime,
-          cuser_name,
-          ctitle
-        ],
-        orderBy: ctime);
+    List<Map<String, dynamic>> maps = await db.query(
+      tableIllustPersist,
+      columns: [
+        cid,
+        cillust_id,
+        cuser_id,
+        cpicture_url,
+        ctime,
+        cuser_name,
+        ctitle,
+      ],
+      orderBy: ctime,
+    );
 
     if (maps.length > 0) {
       maps.forEach((f) {
@@ -203,13 +234,20 @@ create table $tableIllustPersist (
   }
 
   Future<int> delete(int id) async {
-    return await db
-        .delete(tableIllustPersist, where: '$cillust_id = ?', whereArgs: [id]);
+    return await db.delete(
+      tableIllustPersist,
+      where: '$cillust_id = ?',
+      whereArgs: [id],
+    );
   }
 
   Future<int> update(IllustPersist todo) async {
-    return await db.update(tableIllustPersist, todo.toJson(),
-        where: '$cid = ?', whereArgs: [todo.id]);
+    return await db.update(
+      tableIllustPersist,
+      todo.toJson(),
+      where: '$cid = ?',
+      whereArgs: [todo.id],
+    );
   }
 
   Future close() async => db.close();

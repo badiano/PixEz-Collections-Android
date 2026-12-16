@@ -51,11 +51,11 @@ List<String> _suggestionTerms(String term) => [
     ...aliasSuggestions(term).where((name) => name != tagAliases(term).first),
 ];
 
-List<String> _rankTags(({List<String> labels, String term}) input) {
+List<String> _rankTags(
+  ({List<String> labels, String term, List<String> aliases}) input,
+) {
   final matches = <String, String>{};
-  final aliases = _suggestionTerms(
-    input.term,
-  ).expand(tagAliases).map((name) => name.toLowerCase()).toSet();
+  final aliases = input.aliases.map((name) => name.toLowerCase()).toSet();
   if (aliases.contains('girlsbandcry')) aliases.add('girls band cry');
   for (final labelList in input.labels) {
     for (final rawLabel in labelList.split('\n')) {
@@ -359,6 +359,24 @@ class BookmarkLibraryStore {
     return rows.map((row) => row['artwork_id'] as int).toList();
   }
 
+  static (int, int, Future<TagLexicon>)? _dictionary;
+  Future<TagLexicon> dictionary() async {
+    final current = _dictionary;
+    final rev = revision;
+    if (current != null && current.$1 == accountId && current.$2 == rev)
+      return current.$3;
+    final task = recommendationRows().then(
+      (rows) => compute(buildTagLexicon, rows),
+    );
+    _dictionary = (accountId, rev, task);
+    try {
+      return await task;
+    } catch (_) {
+      if (_dictionary?.$3 == task) _dictionary = null;
+      return const TagLexicon();
+    }
+  }
+
   Future<List<int>> searchArtworkIds(String input, {String? folderId}) async {
     await _refreshRule(folderId);
     final query = input.trim();
@@ -386,7 +404,9 @@ class BookmarkLibraryStore {
     }
 
     await _ensureSearchColumns(db);
-    final (match, terms) = TagQuery.parse(query).sql('b.search_text');
+    final (match, terms) = TagQuery.parse(
+      query,
+    ).sql('b.search_text', await dictionary());
     return _artworkIdsMatching(db, folderId, match, terms);
   }
 
@@ -441,10 +461,15 @@ class BookmarkLibraryStore {
     if (query.isEmpty || _pixivIdFromSearch(query, 'artworks') != null)
       return [];
     final term = query.split(RegExp(r'\s+')).last.toLowerCase();
+    final lexicon = await dictionary();
+    final suggestions = {
+      ..._suggestionTerms(term),
+      ...lexicon.suggest(term),
+    }.toList();
     final (match, args) = TagQuery(
-      _suggestionTerms(term),
+      suggestions,
       TagMode.any,
-    ).sql('b.search_text');
+    ).sql('b.search_text', lexicon, true);
     final db = await _database;
     await _ensureSearchColumns(db);
     final rows = await db.rawQuery(
@@ -461,6 +486,13 @@ class BookmarkLibraryStore {
     return compute(_rankTags, (
       labels: rows.map((row) => row['tag_labels'] as String).toList(),
       term: term,
+      aliases: suggestions
+          .expand(
+            (name) => lexicon.links.containsKey(tagKey(name))
+                ? lexicon.aliases(name)
+                : tagAliases(name),
+          )
+          .toList(),
     ));
   }
 
@@ -987,6 +1019,7 @@ List<int> _matchSmart(({String rule, List<Map<String, Object?>> rows}) data) {
   final links = learnTagLinks(data.rows);
   String resolve(String key) => links[key] ?? key;
   final include = query.terms.map(tagKey).map(resolve).toSet();
+  final must = query.must.map(tagKey).map(resolve).toSet();
   final exclude = query.exclusions
       .map((e) => resolve(tagKey(e.substring(1))))
       .toSet();
@@ -997,7 +1030,7 @@ List<int> _matchSmart(({String rule, List<Map<String, Object?>> rows}) data) {
         .map((t) => resolve(keys[t]!))
         .where((key) => key.isNotEmpty)
         .toSet();
-    if (exclude.any(tags.contains)) continue;
+    if (!must.every(tags.contains) || exclude.any(tags.contains)) continue;
     if (query.mode == TagMode.all
         ? include.every(tags.contains)
         : include.any(tags.contains))
@@ -1035,4 +1068,25 @@ Map<String, String> learnTagLinks(List<Map<String, Object?>> rows) {
       links[entry.key] = links[entry.value] ?? entry.value;
   }
   return links;
+}
+
+TagLexicon buildTagLexicon(List<Map<String, Object?>> rows) {
+  final links = learnTagLinks(rows);
+  final forms = <String, Set<String>>{};
+  final labels = <String>{};
+  for (final row in rows) {
+    labels.addAll((row['tag_labels'] as String? ?? '').split('\n'));
+  }
+  for (final label in labels) {
+    final key = tagKey(label);
+    if (key.isEmpty) continue;
+    final concept = links[key] ?? key;
+    (forms[concept] ??= <String>{}).add(label);
+  }
+  for (final entry in links.entries) {
+    if (entry.key.length <= 6 && RegExp(r'^[a-z]+$').hasMatch(entry.key)) {
+      (forms[entry.value] ??= <String>{}).add(entry.key);
+    }
+  }
+  return TagLexicon(links, forms);
 }

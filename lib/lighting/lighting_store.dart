@@ -51,12 +51,18 @@ class ApiSource extends LightSource {
 class ApiForceSource extends LightSource {
   FutureRefreshGet futureGet;
 
+  final Future<Recommend> Function(Recommend)? expandPage;
   final List<Illusts> Function(List<Illusts>)? orderPage;
 
   final Future<List<Illusts>> Function(List<Illusts>, bool)? preparePage;
 
-  ApiForceSource({required this.futureGet, this.orderPage, this.preparePage, String? glanceKey = null})
-    : super() {
+  ApiForceSource({
+    required this.futureGet,
+    this.orderPage,
+    this.expandPage,
+    this.preparePage,
+    String? glanceKey = null,
+  }) : super() {
     this.glanceKey = glanceKey;
   }
 
@@ -124,6 +130,13 @@ abstract class _LightingStoreBase with Store {
         .map((work) => IllustStore(work.id, work));
   }
 
+  Future<Recommend> _expand(Recommend page) async {
+    final current = source;
+    if (current is ApiForceSource && current.expandPage != null)
+      return current.expandPage!(page);
+    return page;
+  }
+
   Future<List<Illusts>> _prepare(List<Illusts> items, bool first) async {
     final current = source;
     if (current is ApiForceSource && current.preparePage != null) {
@@ -149,7 +162,7 @@ abstract class _LightingStoreBase with Store {
         result = await (source as ApiForceSource).fetch(force);
       }
 
-      Recommend recommend = Recommend.fromJson(result!.data);
+      Recommend recommend = await _expand(Recommend.fromJson(result!.data));
       //https://app-api.pixiv.net/v1/user/illusts?filter=for_android&user_id=${user_id}&type=illust&offset=30
       final items = await _prepare(recommend.illusts, true);
       nextUrl = recommend.nextUrl;
@@ -194,7 +207,7 @@ abstract class _LightingStoreBase with Store {
     try {
       if (nextUrl != null && nextUrl!.isNotEmpty) {
         Response result = await apiClient.getNext(nextUrl!);
-        Recommend recommend = Recommend.fromJson(result.data);
+        Recommend recommend = await _expand(Recommend.fromJson(result.data));
         final items = await _prepare(recommend.illusts, false);
         nextUrl = recommend.nextUrl;
         var map = _pageStores(items);

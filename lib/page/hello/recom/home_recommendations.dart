@@ -108,7 +108,8 @@ class HomeInterests {
   bool saved(int id) =>
       _saved.contains(id) || (history?._saved.contains(id) ?? false);
   String reason(Illusts work) {
-    if (topics.matches(work)) return '符合你的推荐标签';
+    if (topics.matches(work, TagLexicon(history?.links ?? links)))
+      return '符合你的推荐标签';
     if (_authorScore(work.user.id) > 0) return '你曾收藏或浏览这位作者的作品';
     for (final tag in work.tags) {
       if (memory?.liked.contains(tagKey(tag.name)) == true)
@@ -168,7 +169,9 @@ class HomeInterests {
     final affinity = matches
         .take(3)
         .fold<double>(0, (sum, value) => sum + value);
-    final boost = topics.matches(work) ? 14.0 : 0.0;
+    final boost = topics.matches(work, TagLexicon(history?.links ?? links))
+        ? 14.0
+        : 0.0;
     final like = work.tags.any(
       (t) => memory?.liked.contains(tagKey(t.name)) == true,
     );
@@ -245,24 +248,34 @@ class HomeRecommendations {
 
   final TagQuery topics;
   String? _topicNext;
+  TagLexicon _lexicon = const TagLexicon();
   Future<List<Illusts>>? _firstTopics;
 
   Future<List<Illusts>> _loadTopics(bool first) async {
     if (topics.terms.isEmpty || !_active) return [];
     final next = _topicNext;
     if (!first && (next == null || next.isEmpty)) return [];
+    if (first) {
+      _lexicon = await BookmarkLibraryStore(viewer).dictionary().timeout(
+        const Duration(milliseconds: 650),
+        onTimeout: () => const TagLexicon(),
+      );
+      if (!_active) return [];
+    }
     final request = first
         ? apiClient.getSearchIllust(
-            topics.pixiv,
+            topics.remote(_lexicon),
             search_target: 'partial_match_for_tags',
             sort: 'date_desc',
           )
         : apiClient.getNext(next!);
     // A late page must never overwrite the next cursor after a timeout.
-    final response = await request.timeout(const Duration(seconds: 3));
+    final response = await request.timeout(const Duration(milliseconds: 2250));
     final result = Recommend.fromJson(response.data);
     _topicNext = result.nextUrl;
-    return result.illusts.where(topics.matches).toList();
+    return result.illusts
+        .where((work) => topics.matches(work, _lexicon))
+        .toList();
   }
 
   final int viewer;

@@ -857,6 +857,15 @@ class _BookmarkLibraryPageState extends State<BookmarkLibraryPage> {
               icon: const Icon(Icons.person_outline),
             )
           else if (search) ...[
+            if (!_searchingAuthors)
+              CombineTagsButton(
+                local: true,
+                initial: TagQuery.parse(_searchInput.text, mode: _tagMode),
+                apply: (rule) {
+                  _tagMode = rule.mode;
+                  _searchFromSuggestion(rule.display);
+                },
+              ),
             IconButton(
               tooltip: '执行搜索',
               onPressed: () {
@@ -1457,7 +1466,7 @@ class _SmartEditor extends StatefulWidget {
 class _SmartEditorState extends State<_SmartEditor> {
   late final name = TextEditingController(text: widget.name);
   late final input = TextEditingController(
-    text: [...widget.initial.terms, ...widget.initial.exclusions].join(' '),
+    text: widget.initial.editable.join(' '),
   );
   late TagMode mode = widget.initial.mode;
   Timer? timer;
@@ -1511,7 +1520,25 @@ class _SmartEditorState extends State<_SmartEditor> {
           crossAxisAlignment: CrossAxisAlignment.stretch,
           mainAxisSize: MainAxisSize.min,
           children: [
-            Text('智能收藏夹', style: Theme.of(context).textTheme.titleLarge),
+            Row(
+              children: [
+                Expanded(
+                  child: Text(
+                    '智能收藏夹',
+                    style: Theme.of(context).textTheme.titleLarge,
+                  ),
+                ),
+                CombineTagsButton(
+                  local: true,
+                  initial: rule,
+                  apply: (result) {
+                    mode = result.mode;
+                    input.text = result.editable.join(' ');
+                    changed();
+                  },
+                ),
+              ],
+            ),
             const SizedBox(height: 8),
             const Text('自动收录已索引的公开和私密收藏。同步后自动更新，不改变原收藏夹。'),
             TextField(

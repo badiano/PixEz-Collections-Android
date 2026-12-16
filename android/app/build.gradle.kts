@@ -84,8 +84,8 @@ android {
         manifestPlaceholders["pixezAppLabel"] = if (isLibraryBuild) "PixEz 收藏版" else "PixEz"
         minSdk = flutter.minSdkVersion
         targetSdk = 37
-        versionCode = if (isLibraryBuild) 10010163 else 10010150
-        versionName = if (isLibraryBuild) "0.9.114 Collections 14" else "0.9.114 Simulacrum"
+        versionCode = if (isLibraryBuild) 10010164 else 10010150
+        versionName = if (isLibraryBuild) "0.9.114 Collections 15" else "0.9.114 Simulacrum"
         buildConfigField("boolean", "IS_GOOGLEPLAY", isGooglePlay.toString())
         ndk {
             abiFilters.addAll(arrayOf("armeabi-v7a", "arm64-v8a", "x86_64"))

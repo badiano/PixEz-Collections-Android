@@ -93,11 +93,55 @@ Iterable<String> aliasSuggestions(String prefix) sync* {
   }
 }
 
+/// Map a spelling to the same concept as a smart folder, retaining real
+/// spellings for the server (which does not know our normalized keys).
+class TagLexicon {
+  final Map<String, String> links;
+  final Map<String, Set<String>> forms;
+  const TagLexicon([this.links = const {}, this.forms = const {}]);
+
+  String resolve(String name) {
+    final key = tagKey(name);
+    return links[key] ?? key;
+  }
+
+  List<String> aliases(String term) {
+    final key = resolve(term);
+    return {
+      ...tagAliases(term),
+      ...?forms[key],
+      if (links.containsKey(tagKey(term))) key,
+    }.toList();
+  }
+
+  Iterable<String> suggest(String prefix) sync* {
+    final part = tagKey(prefix);
+    if (part.length < 2) return;
+    final seen = <String>{};
+    for (final alias in links.keys) {
+      if (!alias.startsWith(part)) continue;
+      for (final name in forms[links[alias]] ?? const <String>{}) {
+        if (!name.contains(RegExp(r'\s')) &&
+            tagKey(name) != part &&
+            seen.add(name))
+          yield name;
+        if (seen.length >= 5) return;
+      }
+    }
+  }
+}
+
 class TagQuery {
   final List<String> terms;
   final List<String> exclusions;
   final TagMode mode;
-  const TagQuery(this.terms, this.mode, [this.exclusions = const []]);
+  final List<String> must;
+  const TagQuery(
+    this.terms,
+    this.mode, [
+    this.exclusions = const [],
+    this.must = const [],
+  ]);
 
   factory TagQuery.parse(String input, {TagMode? mode}) {
     final words = input
@@ -109,26 +153,57 @@ class TagQuery {
         .split(RegExp(r'\s+'));
     final found = <String, String>{};
     final excluded = <String>[];
+    final requiredTags = <String, String>{};
     var parsed = TagMode.all;
     for (final word in words) {
       if (word.isEmpty || word == 'AND') continue;
       if (word == 'OR') {
         parsed = TagMode.any;
+      } else if (word.startsWith('+') && word.length > 1) {
+        final term = word.substring(1);
+        requiredTags.putIfAbsent(tagKey(term), () => term);
       } else if (word.startsWith('-') && word.length > 1) {
         excluded.add(word);
       } else {
-        found.putIfAbsent(tagAliases(word).first.toLowerCase(), () => word);
+        found.putIfAbsent(tagKey(word), () => word);
       }
     }
-    return TagQuery(found.values.toList(), mode ?? parsed, excluded);
+    if (found.isEmpty && requiredTags.isNotEmpty)
+      return TagQuery(requiredTags.values.toList(), TagMode.all, excluded);
+    return TagQuery(
+      found.values.toList(),
+      mode ?? parsed,
+      excluded,
+      requiredTags.values.toList(),
+    );
   }
+
+  List<String> get editable => [
+    ...terms,
+    for (final term in must) '+$term',
+    ...exclusions,
+  ];
 
   String get display => [
     if (terms.isNotEmpty) terms.join(mode == TagMode.any ? ' OR ' : ' '),
+    for (final tag in must) '+$tag',
     ...exclusions,
   ].join(' ');
 
-  String get pixiv {
+  String get pixiv => remote(const TagLexicon());
+  String remote(TagLexicon lexicon) {
+    Iterable<String> expand(String term) => lexicon
+        .aliases(term)
+        .where(
+          (label) =>
+              label == term ||
+              (!label.contains(RegExp(r'[\s()]')) &&
+                  !label.startsWith('-') &&
+                  !label.startsWith('+') &&
+                  label != 'OR' &&
+                  label != 'AND'),
+        )
+        .take(14);
     if (terms.isEmpty) return display;
     String group(Iterable<String> labels) {
       final unique = {
@@ -141,36 +216,52 @@ class TagQuery {
 
     return [
       if (mode == TagMode.any && terms.isNotEmpty)
-        group(terms.expand(tagAliases))
+        group(terms.expand(expand))
       else
-        for (final term in terms) group(tagAliases(term)),
-      ...exclusions,
+        for (final term in terms) group(expand(term)),
+      for (final term in must) group(expand(term)),
+      for (final word in exclusions)
+        for (final label in expand(word.substring(1))) '-$label',
     ].join(' ');
   }
 
-  bool matches(Illusts artwork) {
+  bool matches(Illusts artwork, [TagLexicon lexicon = const TagLexicon()]) {
     if (terms.isEmpty) return false;
     final labels = {
       for (final tag in artwork.tags) ...[
-        _key(tag.name),
-        if (tag.translatedName case final translation?) _key(translation),
+        lexicon.resolve(tag.name),
+        if (tag.translatedName case final translation?)
+          lexicon.resolve(translation),
       ],
     };
     bool hit(String term) => tagAliases(term).any((name) {
-      final key = _key(name);
+      final key = lexicon.resolve(name);
       return key.isNotEmpty &&
           labels.any(
-            (label) => label == key || (key.length >= 4 && label.contains(key)),
+            (label) =>
+                label == key ||
+                (key.length >= 4 &&
+                    tagAliases(term).length == 1 &&
+                    label.contains(key)),
           );
     });
-    if (exclusions.any((word) => hit(word.substring(1)))) return false;
+    if (!must.every(hit) || exclusions.any((word) => hit(word.substring(1))))
+      return false;
     return mode == TagMode.all ? terms.every(hit) : terms.any(hit);
   }
 
-  (String, List<String>) sql(String column) {
+  (String, List<String>) sql(
+    String column, [
+    TagLexicon lexicon = const TagLexicon(),
+    bool suggest = false,
+  ]) {
     final args = <String>[];
     String group(String term) {
-      final labels = tagAliases(term).map((tag) => tag.toLowerCase()).toSet();
+      final labels = lexicon
+          .aliases(term)
+          .take(24)
+          .map((tag) => tag.toLowerCase())
+          .toSet();
       if (labels.contains('girlsbandcry'))
         labels.addAll([
           'girls band cry',
@@ -178,6 +269,24 @@ class TagQuery {
           'girls-band-cry',
           'ｇｂｃ',
         ]);
+      // Known aliases are whole tags. Keep title keywords and plain
+      // partial queries searchable without matching GBC inside GBCextra.
+      if (!suggest &&
+          (labels.length > 1 || lexicon.links.containsKey(tagKey(term)))) {
+        args.add(term.toLowerCase());
+        args.addAll(labels.map((label) => '\n$label\n'));
+        final names = List.filled(
+          labels.length,
+          'instr($column || char(10), ?) > 0',
+        ).join(' OR ');
+        final wholeTag =
+            tagAliases(term).length > 1 ||
+            lexicon.links.containsKey(tagKey(term));
+        final field = wholeTag
+            ? 'substr($column,1,instr($column,char(10))-1)'
+            : column;
+        return '(instr($field,?)>0 OR $names)';
+      }
       args.addAll(labels);
       return '(' +
           List.filled(labels.length, 'instr($column, ?) > 0').join(' OR ') +
@@ -189,6 +298,7 @@ class TagQuery {
         '(' +
             terms.map(group).join(mode == TagMode.all ? ' AND ' : ' OR ') +
             ')',
+      for (final term in must) group(term),
       for (final word in exclusions) 'NOT ' + group(word.substring(1)),
     ];
     return (clauses.isEmpty ? '0' : clauses.join(' AND '), args);

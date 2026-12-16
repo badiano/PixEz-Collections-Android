@@ -49,8 +49,9 @@ class _NovelSearchPageState extends State<NovelSearchPage> {
   @override
   void initState() {
     tagHistoryStore.fetch();
-    _textEditingController =
-        TextEditingController(text: widget.initialQuery ?? '');
+    _textEditingController = TextEditingController(
+      text: widget.initialQuery ?? '',
+    );
     super.initState();
     fetch();
   }
@@ -77,195 +78,231 @@ class _NovelSearchPageState extends State<NovelSearchPage> {
   late TagMode _mode = TagQuery.parse(widget.initialQuery ?? '').mode;
 
   void _submit() {
-    final word = TagQuery.parse(_textEditingController.text, mode: _mode).display;
+    final word = TagQuery.parse(
+      _textEditingController.text,
+      mode: _mode,
+    ).display;
     if (word.isEmpty) return;
     Leader.push(context, NovelResultPage(word: word));
   }
 
   @override
   Widget build(BuildContext context) {
-    return Observer(builder: (context) {
-      return Container(
-        child: CustomScrollView(
-          slivers: [
-            SliverAppBar(
-              title: TextField(
-                cursorColor: Theme.of(context).iconTheme.color,
-                style: Theme.of(context)
-                    .textTheme
-                    .titleMedium!
-                    .copyWith(color: Theme.of(context).iconTheme.color),
-                controller: _textEditingController,
-                onChanged: (v) => setState(() {
-                  _id = int.tryParse(v);
-                  if (v.contains(' OR ')) _mode = TagMode.any;
-                  if (v.isEmpty) _mode = TagMode.all;
-                }),
-                textInputAction: TextInputAction.search,
-                onSubmitted: (_) => _submit(),
-              ),
-              actions: [
-                IconButton(icon: const Icon(Icons.search), onPressed: _submit),
-              ],
-            ),
-            if (TagQuery.parse(_textEditingController.text).terms.length > 1)
-              SliverToBoxAdapter(
-                child: TagModePicker(
-                  mode: _mode,
-                  onChanged: (mode) => setState(() => _mode = mode),
+    return Observer(
+      builder: (context) {
+        return Container(
+          child: CustomScrollView(
+            slivers: [
+              SliverAppBar(
+                title: TextField(
+                  cursorColor: Theme.of(context).iconTheme.color,
+                  style: Theme.of(context).textTheme.titleMedium!.copyWith(
+                    color: Theme.of(context).iconTheme.color,
+                  ),
+                  controller: _textEditingController,
+                  onChanged: (v) => setState(() {
+                    _id = int.tryParse(v);
+                    if (v.contains(' OR ')) _mode = TagMode.any;
+                    if (v.isEmpty) _mode = TagMode.all;
+                  }),
+                  textInputAction: TextInputAction.search,
+                  onSubmitted: (_) => _submit(),
                 ),
-              ),
-            SliverToBoxAdapter(
-              child: TagSuggestions(
-                input: _textEditingController.text,
-                onPick: (tag) => setState(() => completeTag(_textEditingController, tag)),
-              ),
-            ),
-            if (_id != null)
-              SliverList(
-                  delegate: SliverChildListDelegate([
-                InkWell(
-                    onTap: () {
-                      Leader.push(context, NovelViewerPage(id: _id!));
+                actions: [
+                  CombineTagsButton(
+                    initial: TagQuery.parse(
+                      _textEditingController.text,
+                      mode: _mode,
+                    ),
+                    apply: (rule) {
+                      setState(() {
+                        _mode = rule.mode;
+                        _textEditingController.text = rule.display;
+                        _id = null;
+                      });
+                      _submit();
                     },
-                    child: Padding(
-                      padding: const EdgeInsets.symmetric(
-                          horizontal: 16.0, vertical: 8),
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text("$_id"),
-                          Text(
-                            "Novel Id",
-                            style: Theme.of(context).textTheme.bodySmall,
-                          )
-                        ],
-                      ),
-                    )),
-                Divider(
-                  height: 1,
-                ),
-                InkWell(
-                    onTap: () {
-                      Leader.push(context, NovelSeriesPage(_id!));
-                    },
-                    child: Padding(
-                      padding: const EdgeInsets.symmetric(
-                          horizontal: 16.0, vertical: 8),
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text("$_id"),
-                          Text(
-                            "Series Id",
-                            style: Theme.of(context).textTheme.bodySmall,
-                          )
-                        ],
-                      ),
-                    )),
-                Divider(
-                  height: 1,
-                ),
-                InkWell(
-                    onTap: () {
-                      Leader.push(context, NovelUsersPage(id: _id!));
-                    },
-                    child: Padding(
-                      padding: const EdgeInsets.symmetric(
-                          horizontal: 16.0, vertical: 8.0),
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text("$_id"),
-                          Text(
-                            "Author Id",
-                            style: Theme.of(context).textTheme.bodySmall,
-                          )
-                        ],
-                      ),
-                    )),
-              ])),
-            SliverToBoxAdapter(
-                child: Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 16.0),
-              child: Wrap(
-                children: [
-                  for (var f in tagHistoryStore.tags
-                      .where((element) => element.type == 1))
-                    buildActionChip(f, context),
+                  ),
+                  IconButton(
+                    icon: const Icon(Icons.search),
+                    onPressed: _submit,
+                  ),
                 ],
-                runSpacing: 0.0,
-                spacing: 3.0,
               ),
-            )),
-            SliverToBoxAdapter(
-              child: Observer(builder: (context) {
-                if (tagHistoryStore.tags
-                    .where((element) => element.type == 1)
-                    .isNotEmpty)
-                  return InkWell(
-                    onTap: () {
-                      tagHistoryStore.deleteAll();
-                    },
-                    child: Center(
+              if (TagQuery.parse(_textEditingController.text).terms.length > 1)
+                SliverToBoxAdapter(
+                  child: TagModePicker(
+                    mode: _mode,
+                    onChanged: (mode) => setState(() => _mode = mode),
+                  ),
+                ),
+              SliverToBoxAdapter(
+                child: TagSuggestions(
+                  input: _textEditingController.text,
+                  onPick: (tag) =>
+                      setState(() => completeTag(_textEditingController, tag)),
+                ),
+              ),
+              if (_id != null)
+                SliverList(
+                  delegate: SliverChildListDelegate([
+                    InkWell(
+                      onTap: () {
+                        Leader.push(context, NovelViewerPage(id: _id!));
+                      },
                       child: Padding(
-                        padding: const EdgeInsets.all(8.0),
-                        child: Row(
-                          mainAxisAlignment: MainAxisAlignment.center,
-                          crossAxisAlignment: CrossAxisAlignment.center,
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 16.0,
+                          vertical: 8,
+                        ),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
-                            Icon(
-                              Icons.delete_outline,
-                              size: 18.0,
-                              color:
-                                  Theme.of(context).textTheme.bodySmall!.color,
-                            ),
+                            Text("$_id"),
                             Text(
-                              I18n.of(context).clear_search_tag_history,
-                              style: Theme.of(context)
-                                  .textTheme
-                                  .bodyMedium!
-                                  .copyWith(
-                                      color: Theme.of(context)
-                                          .textTheme
-                                          .bodySmall!
-                                          .color),
-                            )
+                              "Novel Id",
+                              style: Theme.of(context).textTheme.bodySmall,
+                            ),
                           ],
                         ),
                       ),
                     ),
-                  );
-                return Container();
-              }),
-            ),
-            SliverToBoxAdapter(
-              child: Padding(
-                padding:
-                    const EdgeInsets.symmetric(horizontal: 16.0, vertical: 4),
-                child: Text(
-                  I18n.of(context).recommand_tag,
-                  style: TextStyle(
-                      fontSize: 16.0,
-                      color: Theme.of(context).textTheme.titleLarge!.color),
+                    Divider(height: 1),
+                    InkWell(
+                      onTap: () {
+                        Leader.push(context, NovelSeriesPage(_id!));
+                      },
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 16.0,
+                          vertical: 8,
+                        ),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text("$_id"),
+                            Text(
+                              "Series Id",
+                              style: Theme.of(context).textTheme.bodySmall,
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                    Divider(height: 1),
+                    InkWell(
+                      onTap: () {
+                        Leader.push(context, NovelUsersPage(id: _id!));
+                      },
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 16.0,
+                          vertical: 8.0,
+                        ),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text("$_id"),
+                            Text(
+                              "Author Id",
+                              style: Theme.of(context).textTheme.bodySmall,
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ]),
+                ),
+              SliverToBoxAdapter(
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 16.0),
+                  child: Wrap(
+                    children: [
+                      for (var f in tagHistoryStore.tags.where(
+                        (element) => element.type == 1,
+                      ))
+                        buildActionChip(f, context),
+                    ],
+                    runSpacing: 0.0,
+                    spacing: 3.0,
+                  ),
                 ),
               ),
-            ),
-            if (_tags.isNotEmpty)
-              SliverPadding(
-                padding: EdgeInsets.all(2.0),
-                sliver: SliverGrid(
+              SliverToBoxAdapter(
+                child: Observer(
+                  builder: (context) {
+                    if (tagHistoryStore.tags
+                        .where((element) => element.type == 1)
+                        .isNotEmpty)
+                      return InkWell(
+                        onTap: () {
+                          tagHistoryStore.deleteAll();
+                        },
+                        child: Center(
+                          child: Padding(
+                            padding: const EdgeInsets.all(8.0),
+                            child: Row(
+                              mainAxisAlignment: MainAxisAlignment.center,
+                              crossAxisAlignment: CrossAxisAlignment.center,
+                              children: [
+                                Icon(
+                                  Icons.delete_outline,
+                                  size: 18.0,
+                                  color: Theme.of(
+                                    context,
+                                  ).textTheme.bodySmall!.color,
+                                ),
+                                Text(
+                                  I18n.of(context).clear_search_tag_history,
+                                  style: Theme.of(context).textTheme.bodyMedium!
+                                      .copyWith(
+                                        color: Theme.of(
+                                          context,
+                                        ).textTheme.bodySmall!.color,
+                                      ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ),
+                      );
+                    return Container();
+                  },
+                ),
+              ),
+              SliverToBoxAdapter(
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 16.0,
+                    vertical: 4,
+                  ),
+                  child: Text(
+                    I18n.of(context).recommand_tag,
+                    style: TextStyle(
+                      fontSize: 16.0,
+                      color: Theme.of(context).textTheme.titleLarge!.color,
+                    ),
+                  ),
+                ),
+              ),
+              if (_tags.isNotEmpty)
+                SliverPadding(
+                  padding: EdgeInsets.all(2.0),
+                  sliver: SliverGrid(
                     delegate: SliverChildBuilderDelegate((context, index) {
                       final tag = _tags[index];
                       return _buildTagItem(context, tag);
                     }, childCount: _tags.length),
                     gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
-                        crossAxisCount: 3)),
-              )
-          ],
-        ),
-      );
-    });
+                      crossAxisCount: 3,
+                    ),
+                  ),
+                ),
+            ],
+          ),
+        );
+      },
+    );
   }
 
   Widget _buildTagItem(BuildContext context, TrendTags tag) {
@@ -282,9 +319,7 @@ class _NovelSearchPageState extends State<NovelSearchPage> {
           child: Stack(
             children: [
               PixivImage(tag.illust.imageUrls.squareMedium),
-              Container(
-                color: Colors.black.withValues(alpha: 0.3),
-              ),
+              Container(color: Colors.black.withValues(alpha: 0.3)),
               Align(
                 alignment: Alignment.bottomCenter,
                 child: Padding(
@@ -307,7 +342,7 @@ class _NovelSearchPageState extends State<NovelSearchPage> {
                     ],
                   ),
                 ),
-              )
+              ),
             ],
           ),
         ),
@@ -319,39 +354,40 @@ class _NovelSearchPageState extends State<NovelSearchPage> {
     return InkWell(
       onLongPress: () {
         showDialog(
-            context: context,
-            builder: (context) {
-              return AlertDialog(
-                title: Text('${I18n.of(context).delete}?'),
-                actions: [
-                  TextButton(
-                      onPressed: () {
-                        tagHistoryStore.delete(f.id!);
-                        Navigator.of(context).pop();
-                      },
-                      child: Text(I18n.of(context).ok)),
-                  TextButton(
-                      onPressed: () {
-                        Navigator.of(context).pop();
-                      },
-                      child: Text(I18n.of(context).cancel)),
-                ],
-              );
-            });
+          context: context,
+          builder: (context) {
+            return AlertDialog(
+              title: Text('${I18n.of(context).delete}?'),
+              actions: [
+                TextButton(
+                  onPressed: () {
+                    tagHistoryStore.delete(f.id!);
+                    Navigator.of(context).pop();
+                  },
+                  child: Text(I18n.of(context).ok),
+                ),
+                TextButton(
+                  onPressed: () {
+                    Navigator.of(context).pop();
+                  },
+                  child: Text(I18n.of(context).cancel),
+                ),
+              ],
+            );
+          },
+        );
       },
       onTap: () {
-        Navigator.of(context, rootNavigator: true).push(MaterialPageRoute(
-            builder: (context) => NovelResultPage(
-                  word: f.name,
-                  translatedName: f.translatedName,
-                )));
+        Navigator.of(context, rootNavigator: true).push(
+          MaterialPageRoute(
+            builder: (context) =>
+                NovelResultPage(word: f.name, translatedName: f.translatedName),
+          ),
+        );
       },
       child: Chip(
         padding: EdgeInsets.all(0.0),
-        label: Text(
-          f.name,
-          style: TextStyle(fontSize: 12.0),
-        ),
+        label: Text(f.name, style: TextStyle(fontSize: 12.0)),
       ),
     );
   }

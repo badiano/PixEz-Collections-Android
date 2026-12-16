@@ -12,7 +12,7 @@ class HomeTopics extends StatefulWidget {
 
 class _HomeTopicsState extends State<HomeTopics> {
   late final _input = TextEditingController(
-    text: widget.initial.terms.join(' '),
+    text: widget.initial.editable.join(' '),
   );
   late TagMode _mode = widget.initial.mode;
 
@@ -37,7 +37,23 @@ class _HomeTopicsState extends State<HomeTopics> {
           crossAxisAlignment: CrossAxisAlignment.stretch,
           mainAxisSize: MainAxisSize.min,
           children: [
-            Text('推荐偏好', style: Theme.of(context).textTheme.titleLarge),
+            Row(
+              children: [
+                Expanded(
+                  child: Text(
+                    '推荐偏好',
+                    style: Theme.of(context).textTheme.titleLarge,
+                  ),
+                ),
+                CombineTagsButton(
+                  initial: query,
+                  apply: (result) => setState(() {
+                    _mode = result.mode;
+                    _input.text = result.editable.join(' ');
+                  }),
+                ),
+              ],
+            ),
             const SizedBox(height: 8),
             const Text('匹配的作品会优先出现，也会保留其他推荐。'),
             const SizedBox(height: 12),
@@ -61,13 +77,11 @@ class _HomeTopicsState extends State<HomeTopics> {
               Wrap(
                 spacing: 8,
                 children: [
-                  for (final term in query.terms)
+                  for (final term in query.editable)
                     InputChip(
                       label: Text(tagAliases(term).first),
                       onDeleted: () => setState(() {
-                        _input.text = (query.terms.toList()..remove(term)).join(
-                          ' ',
-                        );
+                        _input.text = (query.editable..remove(term)).join(' ');
                       }),
                     ),
                 ],

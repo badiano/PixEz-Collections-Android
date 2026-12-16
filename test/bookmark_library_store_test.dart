@@ -9,6 +9,7 @@ import 'package:pixez/component/illust_card.dart';
 import 'package:pixez/component/feed_progress.dart';
 import 'package:pixez/page/search/search_order.dart';
 import 'package:pixez/page/search/tag_query.dart';
+import 'package:pixez/page/search/tag_controls.dart';
 import 'package:pixez/page/hello/recom/home_topics.dart';
 import 'package:pixez/main.dart';
 import 'package:pixez/models/illust.dart';
@@ -148,6 +149,138 @@ void main() {
     },
   );
 
+  test(
+    'search windows combine three pages, deduplicate, and preserve retry cursor',
+    () async {
+      final first = Recommend(illusts: [_artwork(1)], nextUrl: '2');
+      final combined = await searchWindow(first, (cursor) async {
+        final n = int.parse(cursor);
+        return Recommend(
+          illusts: [_artwork(n - 1), _artwork(n)..totalBookmarks = n * 500],
+          nextUrl: (n + 1).toString(),
+        );
+      });
+      expect(combined.nextUrl, '4');
+      expect(combined.illusts.map((i) => i.id), [1, 2, 3]);
+      expect(
+        orderSearchPage(combined.illusts, 'a', SearchOrder.bookmarks).first.id,
+        3,
+      );
+      final retry = await searchWindow(
+        first,
+        (_) async => throw StateError('offline'),
+      );
+      expect(retry.nextUrl, '2');
+      expect(retry.illusts.single.id, 1);
+      final loop = await searchWindow(first, (_) async => first);
+      expect(loop.nextUrl, isNull);
+    },
+  );
+
+  test(
+    'combined tags work across folders, local keyword search and online exact ranking',
+    () async {
+      final store = BookmarkLibraryStore(1500);
+      final works = [
+        _artwork(1)..tags = [Tags(name: 'ガルクラ'), Tags(name: '吉他')],
+        _artwork(2)..tags = [Tags(name: '孤独摇滚'), Tags(name: '吉他')],
+        _artwork(3)
+          ..tags = [Tags(name: 'gbc'), Tags(name: '吉他'), Tags(name: '漫画')],
+        _artwork(4)..tags = [Tags(name: 'gbc')],
+        _artwork(5)..tags = [Tags(name: 'GBCextra'), Tags(name: '吉他')],
+      ];
+      await store.prependArtworks(BookmarkVisibility.public, works);
+      const input = 'gbc OR 孤独摇滚 +吉他 -漫画';
+      final q = TagQuery.parse(input);
+      expect(q.display, input);
+      expect(q.pixiv, contains(' ) 吉他 -漫画'));
+      final id = await store.createFolder('test', rule: q);
+      expect(await store.folderArtworkIds(id), [1, 2]);
+      expect(await store.searchArtworkIds(input), [1, 2]);
+      expect(
+        orderSearchPage(works, input, SearchOrder.exact).map((w) => w.id),
+        [1, 2],
+      );
+    },
+  );
+
+  test(
+    'learned aliases reach suggestions, query expansion and ranking and stay scoped',
+    () async {
+      final store = BookmarkLibraryStore(1501);
+      final works = [
+        _artwork(1)
+          ..tags = [Tags(name: '空色の音', translatedName: 'Sky Blue Sound')],
+        _artwork(2)..tags = [Tags(name: '空色の音')],
+        _artwork(3)..tags = [Tags(name: 'SBS')],
+      ];
+      await store.prependArtworks(BookmarkVisibility.public, works);
+      final lex = await store.dictionary();
+      expect(TagQuery.parse('sbs').remote(lex), contains('空色の音'));
+      expect(lex.suggest('sb'), contains('空色の音'));
+      expect(await store.searchArtworkIds('sbs'), [1, 2, 3]);
+      expect(await store.suggestTags('sbs'), contains('空色の音'));
+      expect(
+        orderSearchPage(works, 'sbs', SearchOrder.exact, lexicon: lex),
+        works,
+      );
+      expect((await BookmarkLibraryStore(1502).dictionary()).links, isEmpty);
+      await store.prependArtworks(BookmarkVisibility.private, [
+        _artwork(42)..tags = [Tags(name: 'Sea Blue Sky')],
+      ]);
+      expect((await store.dictionary()).links.containsKey('sbs'), isFalse);
+    },
+  );
+
+  test('filter preset preserves boundaries and viewing scope', () {
+    final filters = SearchFilters()
+      ..minPages = 5
+      ..maxPages = 10
+      ..minBookmarks = 300
+      ..maxBookmarks = 400
+      ..kind = 'illust'
+      ..shape = '横图'
+      ..hd = true
+      ..hideSaved = true
+      ..hideSeen = true
+      ..following = true;
+    final restored = SearchFilters.fromJson(jsonDecode(jsonEncode(filters)));
+    final work = _artwork(1)
+      ..width = 1920
+      ..height = 1080
+      ..pageCount = 5
+      ..totalBookmarks = 400
+      ..isBookmarked = false
+      ..user.isFollowed = true;
+    expect(restored.accepts(work, {}), isTrue);
+    expect(restored.accepts(work, {1}), isFalse);
+    work.pageCount = 11;
+    expect(restored.accepts(work, {}), isFalse);
+    restored.maxPages = 4;
+    expect(restored.valid, isFalse);
+  });
+  testWidgets('tag combination panel keeps any, must, and negative fields', (
+    tester,
+  ) async {
+    TagQuery? result;
+    await tester.pumpWidget(
+      _navigationApp(
+        pixez_ui.Scaffold(
+          body: CombineTagsButton(
+            local: true,
+            initial: TagQuery.parse('gbc OR 夜景 +吉他 -漫画'),
+            apply: (value) => result = value,
+          ),
+        ),
+      ),
+    );
+    await tester.tap(find.byTooltip('组合标签'));
+    await tester.pumpAndSettle();
+    expect(find.byType(pixez_ui.TextField), findsNWidgets(3));
+    await tester.tap(find.text('应用组合'));
+    await tester.pumpAndSettle();
+    expect(result!.display, 'gbc OR 夜景 +吉他 -漫画');
+  });
   test(
     'topic aliases form a single group and affect ranking without filtering',
     () {
