@@ -1085,6 +1085,58 @@ void main() {
     expect(await store.searchHistory(author), ['雪人']);
   });
 
+  test(
+    'organize 1201 works in multiple folders and retain other memberships',
+    () async {
+      final db = BookmarkLibraryStore(9017);
+      final a = await db.createFolder('A');
+      final b = await db.createFolder('B');
+      final c = await db.createFolder('C');
+      final ids = List.generate(1201, (i) => i + 1);
+      await db.organize({a, b}, ids);
+      await db.organize({a, b}, [1, 1, 2]);
+      expect((await db.folderCounts([...ids, 1]))[b], (
+        total: 1201,
+        selected: 1201,
+      ));
+      await db.organize({b, c}, ids.take(1001), moveFrom: a);
+      final counts = await db.folderCounts([1, 1201]);
+      expect(counts[a], (total: 200, selected: 1));
+      expect(counts[b], (total: 1201, selected: 2));
+      expect(counts[c], (total: 1001, selected: 1));
+      await db.renameFolder(b, '  新名称 ');
+      expect((await db.folders())[1], (id: b, name: '新名称'));
+      expect((await db.folderArtworkIds(b)).length, 1201);
+    },
+  );
+
+  test(
+    'invalid, foreign or automatic destinations cannot remove originals',
+    () async {
+      final db = BookmarkLibraryStore(9018);
+      final a = await db.createFolder('A');
+      final b = await db.createFolder('B');
+      final smart = await db.createFolder('S', rule: TagQuery.parse('gbc'));
+      final other = BookmarkLibraryStore(9019);
+      final foreign = await other.createFolder('F');
+      await db.addToFolder(a, [1, 2]);
+      for (final bad in [smart, foreign, 'missing']) {
+        await expectLater(
+          db.organize({b, bad}, [1], moveFrom: a),
+          throwsStateError,
+        );
+      }
+      await expectLater(
+        db.organize({a}, [1], moveFrom: a),
+        throwsArgumentError,
+      );
+      await expectLater(other.renameFolder(a, 'changed'), throwsStateError);
+      expect(await db.folderArtworkIds(a), unorderedEquals([1, 2]));
+      expect(await db.folderArtworkIds(b), isEmpty);
+      expect(await other.folderCounts([1]), isEmpty);
+    },
+  );
+
   testWidgets('PixEz library supports range shuffle, search and folders', (
     tester,
   ) async {
@@ -1150,6 +1202,29 @@ void main() {
     expect(find.byType(WaterfallFlow), findsOneWidget);
     expect(tester.takeException(), isNull);
 
+    await tester.runAsync(() async {
+      final a = await store.createFolder('Alpha');
+      final b = await store.createFolder('Beta');
+      final gesture = await tester.startGesture(
+        tester.getCenter(find.byType(IllustCard).first),
+      );
+      await Future<void>.delayed(const Duration(milliseconds: 650));
+      await gesture.up();
+      await _waitFor(tester, find.text('Alpha'));
+      await tester.pump(const Duration(milliseconds: 500));
+      await tester.tap(find.text('Alpha'));
+      await tester.pump();
+      await tester.enterText(find.byType(pixez_ui.TextField), 'bet');
+      await tester.pump(const Duration(milliseconds: 500));
+      expect(find.text('Alpha'), findsNothing);
+      await tester.tap(find.text('Beta'));
+      await tester.pump();
+      await tester.tap(find.text('加入 1 件到 2 个夹'));
+      await _waitFor(tester, find.text('已加入到 2 个收藏夹'));
+      expect(await store.folderArtworkIds(a), [555]);
+      expect(await store.folderArtworkIds(b), [555]);
+    });
+    await tester.pump(const Duration(milliseconds: 500));
     final firstCard = find.byType(IllustCard).first;
     List<int> visibleIds() => tester
         .widget<IllustCard>(firstCard)
@@ -1267,7 +1342,7 @@ void main() {
     await tester.runAsync(() async {
       await tester.tap(find.text('新建'));
       await _waitFor(tester, find.text('测试收藏夹'));
-      expect((await store.folders()).single.name, '测试收藏夹');
+      expect((await store.folders()).last.name, '测试收藏夹');
     });
     await tester.pump(const Duration(milliseconds: 300));
     expect(tester.takeException(), isNull);
@@ -1286,8 +1361,8 @@ void main() {
     final list = tester.widget<pixez_ui.ReorderableListView>(
       find.byType(pixez_ui.ReorderableListView),
     );
-    expect(find.byIcon(pixez_ui.Icons.drag_handle), findsNWidgets(2));
-    list.onReorderItem!(1, 0);
+    expect(find.byIcon(pixez_ui.Icons.drag_handle), findsNWidgets(4));
+    list.onReorderItem!(3, 0);
     await tester.pump();
     await tester.runAsync(() async {
       await tester.tap(find.text('保存'));

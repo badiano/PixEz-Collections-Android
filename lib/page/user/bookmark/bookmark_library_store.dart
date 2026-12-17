@@ -746,16 +746,101 @@ class BookmarkLibraryStore {
     });
   }
 
-  Future<void> addToFolder(String folderId, Iterable<int> artworkIds) async {
-    final batch = (await _database).batch();
-    for (final artworkId in artworkIds) {
-      batch.insert('bookmark_folder_item', {
-        'account_id': accountId,
-        'folder_id': folderId,
-        'artwork_id': artworkId,
-      }, conflictAlgorithm: ConflictAlgorithm.ignore);
-    }
-    await batch.commit(noResult: true);
+  Future<void> renameFolder(String id, String name) async {
+    if (name.trim().isEmpty) throw ArgumentError('Empty name');
+    final count = await (await _database).update(
+      'bookmark_folder',
+      {'name': name.trim()},
+      where: 'account_id=? AND folder_id=? AND rule IS NULL',
+      whereArgs: [accountId, id],
+    );
+    if (count != 1) throw StateError('Missing manual folder');
+  }
+
+  Future<Map<String, ({int total, int selected})>> folderCounts(
+    Iterable<int> ids,
+  ) async {
+    final db = await _database;
+    final unique = ids.toSet().toList();
+    return db.transaction((txn) async {
+      final totals = await txn.rawQuery(
+        '''
+        SELECT folder_id,COUNT(*) n FROM bookmark_folder_item
+        WHERE account_id=? GROUP BY folder_id''',
+        [accountId],
+      );
+      final matched = <String, int>{};
+      for (var i = 0; i < unique.length; i += 400) {
+        final chunk = unique.skip(i).take(400).toList();
+        final rows = await txn.rawQuery(
+          '''
+          SELECT folder_id,COUNT(*) n FROM bookmark_folder_item
+          WHERE account_id=? AND artwork_id IN (${List.filled(chunk.length, '?').join(',')})
+          GROUP BY folder_id''',
+          [accountId, ...chunk],
+        );
+        for (final row in rows) {
+          final id = row['folder_id'] as String;
+          matched[id] = (matched[id] ?? 0) + (row['n'] as int);
+        }
+      }
+      return {
+        for (final row in totals)
+          row['folder_id'] as String: (
+            total: row['n'] as int,
+            selected: matched[row['folder_id']] ?? 0,
+          ),
+      };
+    });
+  }
+
+  Future<void> addToFolder(String folderId, Iterable<int> artworkIds) =>
+      organize({folderId}, artworkIds);
+
+  Future<void> organize(
+    Set<String> targets,
+    Iterable<int> artworkIds, {
+    String? moveFrom,
+  }) async {
+    final ids = artworkIds.toSet();
+    final destinations = targets.toSet();
+    if (destinations.isEmpty || destinations.contains(moveFrom))
+      throw ArgumentError('Invalid destination');
+    final db = await _database;
+    await db.transaction((txn) async {
+      final manual = await txn.query(
+        'bookmark_folder',
+        columns: ['folder_id'],
+        where: 'account_id=? AND rule IS NULL',
+        whereArgs: [accountId],
+      );
+      if (!manual.map((row) => row['folder_id']).toSet().containsAll({
+        ...destinations,
+        if (moveFrom != null) moveFrom,
+      })) {
+        throw StateError('Missing manual folder');
+      }
+      for (var i = 0; i < ids.length; i += 400) {
+        final part = ids.skip(i).take(400).toList();
+        final batch = txn.batch();
+        for (final folder in destinations) {
+          for (final id in part) {
+            batch.insert('bookmark_folder_item', {
+              'account_id': accountId,
+              'folder_id': folder,
+              'artwork_id': id,
+            }, conflictAlgorithm: ConflictAlgorithm.ignore);
+          }
+        }
+        if (moveFrom != null) {
+          batch.rawDelete(
+            'DELETE FROM bookmark_folder_item WHERE account_id=? AND folder_id=? AND artwork_id IN (${List.filled(part.length, '?').join(',')})',
+            [accountId, moveFrom, ...part],
+          );
+        }
+        await batch.commit(noResult: true);
+      }
+    });
   }
 
   Future<void> removeFromFolder(

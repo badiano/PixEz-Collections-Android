@@ -26,7 +26,7 @@ import 'bookmark_library_store.dart';
 
 enum _LibraryAction { export, restore, rescan }
 
-enum _FolderAction { open, create, smart, reorder }
+enum _FolderAction { open, create, smart, reorder, rename, apply }
 
 class BookmarkLibraryPage extends StatefulWidget {
   const BookmarkLibraryPage({
@@ -624,95 +624,273 @@ class _BookmarkLibraryPageState extends State<BookmarkLibraryPage> {
     final folders = await _library.folders();
     final rules = await _library.smartRules();
     if (!mounted) return;
-    final choice =
-        await showModalBottomSheet<({String? folder, _FolderAction action})>(
-          context: context,
-          showDragHandle: true,
-          builder: (context) => SafeArea(
-            child: ListView(
-              shrinkWrap: true,
-              children: [
-                if (addIds == null)
-                  ListTile(
-                    leading: const Icon(Icons.collections_bookmark_outlined),
-                    title: const Text('全部收藏'),
-                    selected: _folder == null,
-                    onTap: () => Navigator.pop(context, (
-                      folder: null,
-                      action: _FolderAction.open,
-                    )),
-                  ),
-                ListTile(
-                  leading: const Icon(Icons.create_new_folder_outlined),
-                  title: const Text('新建收藏夹'),
-                  onTap: () => Navigator.pop(context, (
-                    folder: null,
-                    action: _FolderAction.create,
-                  )),
-                ),
-                if (addIds == null)
-                  ListTile(
-                    leading: const Icon(Icons.auto_awesome_outlined),
-                    title: const Text('新建智能收藏夹'),
-                    subtitle: const Text('按标签自动归类，合并相同含义的标签'),
-                    onTap: () => Navigator.pop(context, (
-                      folder: null,
-                      action: _FolderAction.smart,
-                    )),
-                  ),
-                if (addIds == null && folders.length > 1)
-                  ListTile(
-                    leading: const Icon(Icons.sort),
-                    title: const Text('调整收藏夹顺序'),
-                    onTap: () => Navigator.pop(context, (
-                      folder: null,
-                      action: _FolderAction.reorder,
-                    )),
-                  ),
-                for (final folder in folders)
-                  if (addIds == null || !rules.containsKey(folder.id))
-                    ListTile(
-                      leading: Icon(
-                        rules.containsKey(folder.id)
-                            ? Icons.auto_awesome_outlined
-                            : Icons.folder_outlined,
-                      ),
-                      subtitle: rules[folder.id] == null
-                          ? null
-                          : Text(
-                              rules[folder.id]!,
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                            ),
-                      title: Text(folder.name),
-                      selected: addIds == null && _folder == folder.id,
-                      trailing: rules.containsKey(folder.id)
-                          ? IconButton(
-                              icon: const Icon(Icons.tune),
-                              tooltip: '编辑规则',
-                              onPressed: () => Navigator.pop(context, (
-                                folder: folder.id,
-                                action: _FolderAction.smart,
-                              )),
-                            )
-                          : addIds == null && _folder == folder.id
-                          ? const Icon(Icons.check)
-                          : null,
-                      onTap: () => Navigator.pop(context, (
-                        folder: folder.id,
-                        action: _FolderAction.open,
-                      )),
-                    ),
-              ],
+    final counts = await _library.folderCounts(addIds ?? const []);
+    if (!mounted) return;
+    final targets = <String>{};
+    final current = _folder;
+    final canMove =
+        addIds != null &&
+        current != null &&
+        !widget._searchOnly &&
+        !rules.containsKey(current);
+    var move = false;
+    var query = '';
+    final choice = await showModalBottomSheet<({String? folder, _FolderAction action})>(
+      context: context,
+      isScrollControlled: true,
+      useSafeArea: true,
+      showDragHandle: true,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, update) {
+          final visible = folders
+              .where(
+                (f) =>
+                    (addIds == null || !rules.containsKey(f.id)) &&
+                    f.name.toLowerCase().contains(query),
+              )
+              .toList();
+          void choose(_FolderAction action, [String? folder]) =>
+              Navigator.pop(ctx, (action: action, folder: folder));
+          return Padding(
+            padding: EdgeInsets.only(
+              bottom: MediaQuery.viewInsetsOf(ctx).bottom,
             ),
-          ),
-        );
+            child: SafeArea(
+              child: FractionallySizedBox(
+                heightFactor: .88,
+                child: Column(
+                  children: [
+                    Padding(
+                      padding: const EdgeInsets.symmetric(horizontal: 16),
+                      child: Row(
+                        children: [
+                          Expanded(
+                            child: TextField(
+                              key: ValueKey(folders.length),
+                              onChanged: (v) =>
+                                  update(() => query = v.trim().toLowerCase()),
+                              decoration: InputDecoration(
+                                prefixIcon: const Icon(Icons.search),
+                                hintText: '查找收藏夹',
+                                isDense: true,
+                                border: OutlineInputBorder(
+                                  borderRadius: BorderRadius.circular(24),
+                                ),
+                              ),
+                            ),
+                          ),
+                          if (addIds != null)
+                            IconButton(
+                              tooltip: '新建收藏夹',
+                              icon: const Icon(
+                                Icons.create_new_folder_outlined,
+                              ),
+                              onPressed: () async {
+                                final name = await _folderNameDialog();
+                                if (name == null || !ctx.mounted) return;
+                                try {
+                                  final id = await _library.createFolder(name);
+                                  if (ctx.mounted)
+                                    update(() {
+                                      query = '';
+                                      folders.insert(0, (id: id, name: name));
+                                      targets.add(id);
+                                    });
+                                } catch (_) {
+                                  if (ctx.mounted)
+                                    ScaffoldMessenger.of(context).showSnackBar(
+                                      const SnackBar(content: Text('新建失败，请重试')),
+                                    );
+                                }
+                              },
+                            ),
+                        ],
+                      ),
+                    ),
+                    Expanded(
+                      child: ListView(
+                        children: [
+                          if (addIds == null && query.isEmpty) ...[
+                            ListTile(
+                              leading: const Icon(
+                                Icons.collections_bookmark_outlined,
+                              ),
+                              title: const Text('全部收藏'),
+                              selected: current == null,
+                              onTap: () => choose(_FolderAction.open),
+                            ),
+                            ListTile(
+                              leading: const Icon(
+                                Icons.create_new_folder_outlined,
+                              ),
+                              title: const Text('新建收藏夹'),
+                              onTap: () => choose(_FolderAction.create),
+                            ),
+                            ListTile(
+                              leading: const Icon(Icons.auto_awesome_outlined),
+                              title: const Text('新建智能收藏夹'),
+                              onTap: () => choose(_FolderAction.smart),
+                            ),
+                            if (folders.length > 1)
+                              ListTile(
+                                leading: const Icon(Icons.sort),
+                                title: const Text('调整收藏夹顺序'),
+                                onTap: () => choose(_FolderAction.reorder),
+                              ),
+                            const Divider(),
+                          ],
+                          if (visible.isEmpty)
+                            Padding(
+                              padding: const EdgeInsets.all(20),
+                              child: Text(
+                                query.isEmpty ? '暂无普通收藏夹' : '没有匹配的收藏夹',
+                                textAlign: TextAlign.center,
+                              ),
+                            ),
+                          for (final f in visible)
+                            Builder(
+                              builder: (_) {
+                                final stats =
+                                    counts[f.id] ?? (total: 0, selected: 0);
+                                final smart = rules.containsKey(f.id);
+                                final title = Text(
+                                  f.name,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                );
+                                if (addIds == null)
+                                  return ListTile(
+                                    leading: Icon(
+                                      smart
+                                          ? Icons.auto_awesome_outlined
+                                          : Icons.folder_outlined,
+                                    ),
+                                    title: title,
+                                    selected: current == f.id,
+                                    subtitle: Text(
+                                      smart
+                                          ? rules[f.id]!
+                                          : '${stats.total} 件作品',
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                    ),
+                                    trailing: IconButton(
+                                      tooltip: smart ? '编辑规则' : '重命名',
+                                      icon: Icon(
+                                        smart
+                                            ? Icons.tune
+                                            : Icons.edit_outlined,
+                                      ),
+                                      onPressed: () => choose(
+                                        smart
+                                            ? _FolderAction.smart
+                                            : _FolderAction.rename,
+                                        f.id,
+                                      ),
+                                    ),
+                                    onTap: () =>
+                                        choose(_FolderAction.open, f.id),
+                                  );
+                                final source = canMove && current == f.id;
+                                final full = stats.selected == addIds.length;
+                                final enabled = !source && (!full || canMove);
+                                return CheckboxListTile(
+                                  title: title,
+                                  subtitle: Text(
+                                    source
+                                        ? '当前收藏夹'
+                                        : full
+                                        ? '已全部加入'
+                                        : '${stats.total} 件作品' +
+                                              (stats.selected > 0
+                                                  ? ' · 已含 ${stats.selected} 件所选作品'
+                                                  : ''),
+                                  ),
+                                  value:
+                                      targets.contains(f.id) ||
+                                      (!enabled && full),
+                                  onChanged: enabled
+                                      ? (v) => update(() {
+                                          if (v == true) {
+                                            targets.add(f.id);
+                                          } else {
+                                            targets.remove(f.id);
+                                          }
+                                        })
+                                      : null,
+                                );
+                              },
+                            ),
+                        ],
+                      ),
+                    ),
+                    if (addIds != null)
+                      Padding(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 16,
+                          vertical: 8,
+                        ),
+                        child: Wrap(
+                          spacing: 12,
+                          runSpacing: 4,
+                          crossAxisAlignment: WrapCrossAlignment.center,
+                          children: [
+                            if (canMove)
+                              FilterChip(
+                                label: const Text('从当前夹移出'),
+                                selected: move,
+                                onSelected: (v) => update(() => move = v),
+                              ),
+                            FilledButton(
+                              onPressed: targets.isEmpty
+                                  ? null
+                                  : () => choose(_FolderAction.apply),
+                              child: Text(
+                                '${move ? '移动' : '加入'} ${addIds.length} 件到 ${targets.length} 个夹',
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                  ],
+                ),
+              ),
+            ),
+          );
+        },
+      ),
+    );
     if (!mounted || choice == null) return;
     switch (choice.action) {
+      case _FolderAction.rename:
+        final folder = folders.firstWhere((f) => f.id == choice.folder);
+        final name = await _folderNameDialog(initial: folder.name);
+        if (name == null) return;
+        await _library.renameFolder(folder.id, name);
+        if (mounted && _folder == folder.id) setState(() => _folderName = name);
+        if (mounted) await _showFolders();
+      case _FolderAction.apply:
+        await _library.organize(
+          targets,
+          addIds!,
+          moveFrom: move ? current : null,
+        );
+        if (!mounted) return;
+        setState(() {
+          _selection.clear();
+          _selecting = false;
+        });
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('已${move ? '移动' : '加入'}到 ${targets.length} 个收藏夹'),
+          ),
+        );
+        if (move || targets.contains(_folder))
+          await _loadOrder(keepPosition: true);
       case _FolderAction.open:
-        await _useFolder(choice.folder, addIds: addIds);
+        await _useFolder(choice.folder);
       case _FolderAction.create:
-        await _createFolder(addIds: addIds);
+        await _createFolder();
       case _FolderAction.smart:
         final id = choice.folder;
         final result =
@@ -742,20 +920,21 @@ class _BookmarkLibraryPageState extends State<BookmarkLibraryPage> {
     }
   }
 
-  Future<void> _createFolder({List<int>? addIds}) async {
-    final name = await showDialog<String>(
+  Future<String?> _folderNameDialog({String? initial}) async {
+    return showDialog<String>(
       context: context,
       builder: (context) {
-        var value = '';
+        var value = initial ?? '';
         return StatefulBuilder(
           builder: (context, update) => AlertDialog(
-            title: const Text('新建收藏夹'),
-            content: TextField(
+            title: Text(initial == null ? '新建收藏夹' : '重命名收藏夹'),
+            content: TextFormField(
+              initialValue: initial,
               autofocus: true,
               textInputAction: TextInputAction.done,
               decoration: const InputDecoration(hintText: '收藏夹名称'),
               onChanged: (input) => update(() => value = input.trim()),
-              onSubmitted: (input) {
+              onFieldSubmitted: (input) {
                 if (input.trim().isNotEmpty)
                   Navigator.pop(context, input.trim());
               },
@@ -769,54 +948,44 @@ class _BookmarkLibraryPageState extends State<BookmarkLibraryPage> {
                 onPressed: value.isEmpty
                     ? null
                     : () => Navigator.pop(context, value),
-                child: const Text('新建'),
+                child: Text(initial == null ? '新建' : '保存'),
               ),
             ],
           ),
         );
       },
     );
+  }
+
+  Future<void> _createFolder() async {
+    final name = await _folderNameDialog();
     if (!mounted || name == null) return;
     try {
       final folderId = await _library.createFolder(name);
-      if (mounted) await _useFolder(folderId, addIds: addIds);
+      if (mounted) await _useFolder(folderId);
     } catch (_) {
       if (mounted) setState(() => _message = '无法新建收藏夹，请重试。');
     }
   }
 
-  Future<void> _useFolder(String? folderId, {List<int>? addIds}) async {
-    if (addIds != null && folderId != null) {
-      await _library.addToFolder(folderId, addIds);
-      if (!mounted) return;
-      setState(() {
-        _selection.clear();
-        _selecting = false;
-      });
-      ScaffoldMessenger.of(
-        context,
-      ).showSnackBar(const SnackBar(content: Text('已加入收藏夹')));
-      if (_folder == folderId) await _loadOrder(keepPosition: true);
-    } else {
-      final folders = folderId == null ? null : await _library.folders();
-      if (!mounted) return;
-      _smart =
-          folderId != null &&
-          (await _library.smartRules()).containsKey(folderId);
-      if (!mounted) return;
-      _folder = folderId;
-      _folderName = folders
-          ?.where((folder) => folder.id == folderId)
-          .firstOrNull
-          ?.name;
-      _selection.clear();
-      _selecting = false;
-      if (_smart) setState(() => _grouping = true);
-      try {
-        await _loadOrder(shuffle: false);
-      } finally {
-        if (mounted && _grouping) setState(() => _grouping = false);
-      }
+  Future<void> _useFolder(String? folderId) async {
+    final folders = folderId == null ? null : await _library.folders();
+    if (!mounted) return;
+    _smart =
+        folderId != null && (await _library.smartRules()).containsKey(folderId);
+    if (!mounted) return;
+    _folder = folderId;
+    _folderName = folders
+        ?.where((folder) => folder.id == folderId)
+        .firstOrNull
+        ?.name;
+    _selection.clear();
+    _selecting = false;
+    if (_smart) setState(() => _grouping = true);
+    try {
+      await _loadOrder(shuffle: false);
+    } finally {
+      if (mounted && _grouping) setState(() => _grouping = false);
     }
   }
 

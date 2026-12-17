@@ -6,6 +6,14 @@
 
 从 v13 起，应用启动和回到前台时会自动检查公开发行版，成功检查后 6 小时内不重复提醒。也可以在「更多 → 收藏版更新」随时检查，包括曾跳过的版本。点「下载更新」后可查看进度或取消。首次更新时请按系统提示允许此来源安装应用，并在安装界面确认。更新检查不会上传收藏内容、浏览记录或 Pixiv 凭据。
 
+## v17 收藏夹整理
+
+在「收藏整理 → 收藏夹」按名称查找，普通夹显示作品数，点铅笔可重命名。智能夹按规则更新，点调节图标编辑。
+
+长按收藏整理里的作品，或多选后点「加入收藏夹」。可以搜索并勾选多个普通夹，切换搜索词后仍保留勾选。点右上角新建按钮会立即创建并选中新夹，最后点底部按钮加入。已在目标夹的作品不会重复添加。
+
+在普通夹内勾选「从当前夹移出」可改为移动。只变更本机归类，不会取消 Pixiv 收藏，其他夹中的同一作品保留。更换设备前可从右上角导出本地备份。
+
 ## v16 推荐偏好
 
 首页「为你推荐」切到个性化，点「偏好」选择偏好优先、均衡或多探索。每 12、6 或 3 个位置留一个按原候选顺序探索，同时减少相同作者连排。默认均衡。
@@ -44,8 +52,8 @@ v15 将智能收藏夹的标签别名用于作品、小说的标签搜索、收�
 
 1. 准备 Flutter、Android SDK、Rust 和 Android ARM64 编译目标。在本机 Gradle 用户配置里设置 `pixezLibraryBuild=true`。
 2. 执行 `flutter pub get --no-example --enforce-lockfile`，再分别在 `plugins/rhttp/rhttp` 和项目根目录运行 `dart run build_runner build`。
-3. 运行 `flutter test test/collection_update_test.dart test/collection_migration_test.dart test/bookmark_library_store_test.dart`。使用原安装包对应的本机签名环境执行 `flutter build apk --release --target-platform android-arm64 --split-per-abi --dart-define=COLLECTIONS_VERSION=16`。收藏版沿用最初测试安装时的本机 debug 签名，换密钥后无法覆盖安装。
-4. 后续发布同步递增 Gradle 中的收藏版版本号、版本名和上述版本参数。核对应用 ID、版本号和签名证书后再上传到 GitHub Releases。使用 `v13` 这样的整数标签，上传 `PixEz-Collections-v16-arm64.apk` 并设为最新正式版。发布后用 `dart tool/verify_collection_release.dart 16` 从公开地址下载，验证版本与 SHA-256。请勿上传密钥或包含本机登录信息的文件。
+3. 运行 `flutter test test/collection_update_test.dart test/collection_migration_test.dart test/bookmark_library_store_test.dart`。使用原安装包对应的本机签名环境执行 `flutter build apk --release --target-platform android-arm64 --split-per-abi --dart-define=COLLECTIONS_VERSION=17`。收藏版沿用最初测试安装时的本机 debug 签名，换密钥后无法覆盖安装。
+4. 后续发布同步递增 Gradle 中的收藏版版本号、版本名和上述版本参数。核对应用 ID、版本号和签名证书后再上传到 GitHub Releases。使用 `v13` 这样的整数标签，上传 `PixEz-Collections-v17-arm64.apk` 并设为最新正式版。发布后用 `dart tool/verify_collection_release.dart 17` 从公开地址下载，验证版本与 SHA-256。请勿上传密钥或包含本机登录信息的文件。
 
 ---
 
