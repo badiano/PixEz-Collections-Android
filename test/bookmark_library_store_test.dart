@@ -1137,6 +1137,91 @@ void main() {
     },
   );
 
+  test(
+    'undo deletion and a restore without rolling back Pixiv index',
+    () async {
+      final db = BookmarkLibraryStore(1801);
+      final a = await db.createFolder('A');
+      final b = await db.createFolder('B', rule: TagQuery.parse('gbc'));
+      await db.addToFolder(a, [3, 1, 9]);
+      await db.reorderFolders([b, a]);
+      await db.deleteFolder(a);
+      final saved = (await db.history()).first;
+      expect(saved.items, 3);
+      expect(saved.folders, 2);
+      await db.updateSmartFolder(b, 'C', TagQuery.parse('夜景'));
+      await db.prependArtworks(BookmarkVisibility.public, [
+        _artwork(9)..tags = [Tags(name: 'ガルクラ')],
+      ]);
+      await db.restoreFolders(saved.id);
+      expect((await db.folders()).map((f) => f.name), ['B', 'A']);
+      expect(await db.folderArtworkIds(a), [3, 1, 9]);
+      expect(await db.folderArtworkIds(b), [9]);
+      await db.restoreFolders((await db.history()).first.id);
+      expect((await db.folders()).single.name, 'C');
+      expect(await db.folderArtworkIds(b), isEmpty);
+      expect(await db.artworkIds(BookmarkVisibility.public), [9]);
+    },
+  );
+
+  test(
+    'snapshots are atomic, scoped, bounded and oldest is restorable',
+    () async {
+      final db = BookmarkLibraryStore(1802);
+      final other = BookmarkLibraryStore(1803);
+      final a = await db.createFolder('original');
+      await db.addToFolder(a, [10, 20]);
+      for (var i = 0; i < 11; i++) {
+        await db.renameFolder(a, 'name$i');
+      }
+      final rows = await db.history();
+      expect(rows.length, 10);
+      await expectLater(other.restoreFolders(rows.last.id), throwsStateError);
+      expect(await other.history(), isEmpty);
+      await expectLater(
+        db.organize({'missing'}, [10], moveFrom: a),
+        throwsStateError,
+      );
+      expect((await db.history()).first.id, rows.first.id);
+      await db.restoreFolders(rows.last.id);
+      expect((await db.folders()).single.name, 'name0');
+      expect(await db.folderArtworkIds(a), [10, 20]);
+      await expectLater(db.restoreFolders(rows.last.id), throwsStateError);
+      expect((await db.history()).length, 10);
+    },
+  );
+
+  test(
+    'preview validates account and cursor without changing local data',
+    () async {
+      final db = BookmarkLibraryStore(1804);
+      final a = await db.createFolder('Manual');
+      await db.createFolder('Auto', rule: TagQuery.parse('GBC'));
+      await db.addToFolder(a, [7]);
+      final contents = await db.exportBackup();
+      await db.removeFromFolder(a, [7]);
+      final before = (await db.history()).first.id;
+      expect(db.previewBackup(contents), (
+        manual: 1,
+        smart: 1,
+        public: 0,
+        private: 0,
+      ));
+      expect(
+        () => BookmarkLibraryStore(1805).previewBackup(contents),
+        throwsFormatException,
+      );
+      final broken = jsonDecode(contents);
+      broken['cursors']['private'] = 'invalid';
+      expect(() => db.previewBackup(jsonEncode(broken)), throwsFormatException);
+      expect((await db.history()).first.id, before);
+      await db.importBackup(contents);
+      expect(await db.folderArtworkIds(a), [7]);
+      await db.restoreFolders((await db.history()).first.id);
+      expect(await db.folderArtworkIds(a), isEmpty);
+    },
+  );
+
   testWidgets('PixEz library supports range shuffle, search and folders', (
     tester,
   ) async {
@@ -1367,6 +1452,23 @@ void main() {
     await tester.runAsync(() async {
       await tester.tap(find.text('保存'));
       await _waitFor(tester, find.text('测试收藏夹'));
+      expect((await store.folders()).first.name, '第二个收藏夹');
+    });
+    await tester.pump(const Duration(milliseconds: 500));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('更多').first);
+    await tester.pumpAndSettle();
+    await tester.runAsync(() async {
+      await tester.tap(find.text('收藏夹历史'));
+      await _waitFor(tester, find.text('调整顺序前'));
+    });
+    await tester.pump(const Duration(milliseconds: 500));
+    await tester.tap(find.text('调整顺序前'));
+    await tester.pumpAndSettle();
+    expect(find.text('确认恢复'), findsOneWidget);
+    await tester.tap(find.text('取消'));
+    await tester.pumpAndSettle();
+    await tester.runAsync(() async {
       expect((await store.folders()).first.name, '第二个收藏夹');
     });
     expect(tester.takeException(), isNull);

@@ -104,9 +104,10 @@ class BookmarkLibraryStore {
   static Future<Database> _open() async {
     return openDatabase(
       path.join(await getDatabasesPath(), 'bookmark_library.db'),
-      version: 4,
+      version: 5,
       onConfigure: (db) => db.execute('PRAGMA foreign_keys = ON'),
       onUpgrade: (db, oldVersion, _) async {
+        if (oldVersion < 5) await _createHistory(db);
         if (oldVersion < 4) {
           await db.execute("ALTER TABLE bookmark_folder ADD COLUMN rule TEXT");
           await db.execute(
@@ -133,6 +134,7 @@ class BookmarkLibraryStore {
         }
       },
       onCreate: (db, version) async {
+        await _createHistory(db);
         final batch = db.batch();
         batch.execute('''
           CREATE TABLE bookmark_index (
@@ -684,6 +686,119 @@ class BookmarkLibraryStore {
     return {for (final row in rows) row['artwork_id'] as int};
   }
 
+  static Future<void> _createHistory(Database db) async {
+    await db.execute('''CREATE TABLE folder_history(
+      id INTEGER PRIMARY KEY AUTOINCREMENT, account_id INTEGER NOT NULL,
+      time_ms INTEGER NOT NULL, action TEXT NOT NULL)''');
+    await db.execute('''CREATE TABLE saved_folder(
+      snapshot INTEGER NOT NULL REFERENCES folder_history(id) ON DELETE CASCADE,
+      folder_id TEXT NOT NULL,name TEXT NOT NULL,rule TEXT,position INTEGER NOT NULL,
+      PRIMARY KEY(snapshot,folder_id))''');
+    await db.execute('''CREATE TABLE saved_item(
+      snapshot INTEGER NOT NULL REFERENCES folder_history(id) ON DELETE CASCADE,
+      folder_id TEXT NOT NULL,artwork_id INTEGER NOT NULL)''');
+    await db.execute(
+      'CREATE INDEX saved_item_snapshot ON saved_item(snapshot)',
+    );
+  }
+
+  // Snapshot manual membership in SQLite. Smart membership is derived from
+  // the live index and must not roll back when a rule is restored.
+  Future<void> _edit(
+    String action,
+    Future<void> Function(Transaction) apply,
+  ) async {
+    final db = await _database;
+    await db.transaction((txn) async {
+      final id = await txn.insert('folder_history', {
+        'account_id': accountId,
+        'time_ms': DateTime.now().millisecondsSinceEpoch,
+        'action': action,
+      });
+      await txn.rawInsert(
+        '''INSERT INTO saved_folder SELECT ?,folder_id,name,rule,position
+        FROM bookmark_folder WHERE account_id=?''',
+        [id, accountId],
+      );
+      await txn.rawInsert(
+        '''INSERT INTO saved_item SELECT ?,i.folder_id,i.artwork_id
+        FROM bookmark_folder_item i JOIN bookmark_folder f USING(account_id,folder_id)
+        WHERE i.account_id=? AND f.rule IS NULL ORDER BY i.rowid''',
+        [id, accountId],
+      );
+      await apply(txn);
+      await txn.rawDelete(
+        '''DELETE FROM folder_history WHERE account_id=? AND id NOT IN
+        (SELECT id FROM folder_history WHERE account_id=? ORDER BY id DESC LIMIT 10)''',
+        [accountId, accountId],
+      );
+    });
+  }
+
+  Future<List<({int id, DateTime time, String action, int folders, int items})>>
+  history() async {
+    final rows = await (await _database).rawQuery(
+      '''SELECT h.*,
+      (SELECT COUNT(*) FROM saved_folder WHERE snapshot=h.id) AS folders,
+      (SELECT COUNT(*) FROM saved_item WHERE snapshot=h.id) AS items
+      FROM folder_history h WHERE h.account_id=? ORDER BY h.id DESC''',
+      [accountId],
+    );
+    return [
+      for (final r in rows)
+        (
+          id: r['id'] as int,
+          time: DateTime.fromMillisecondsSinceEpoch(r['time_ms'] as int),
+          action: r['action'] as String,
+          folders: r['folders'] as int,
+          items: r['items'] as int,
+        ),
+    ];
+  }
+
+  Future<void> restoreFolders(int id) async {
+    await _edit('恢复历史版本', (txn) async {
+      final exists = await txn.query(
+        'folder_history',
+        where: 'account_id=? AND id=?',
+        whereArgs: [accountId, id],
+      );
+      if (exists.isEmpty) throw StateError('Unknown snapshot');
+      for (final table in ['bookmark_folder_item', 'bookmark_folder']) {
+        await txn.delete(table, where: 'account_id=?', whereArgs: [accountId]);
+      }
+      await txn.rawInsert(
+        '''INSERT INTO bookmark_folder(account_id,folder_id,name,rule,position)
+        SELECT ?,folder_id,name,rule,position FROM saved_folder WHERE snapshot=?''',
+        [accountId, id],
+      );
+      await txn.rawInsert(
+        '''INSERT INTO bookmark_folder_item(account_id,folder_id,artwork_id)
+        SELECT ?,folder_id,artwork_id FROM saved_item WHERE snapshot=? ORDER BY rowid''',
+        [accountId, id],
+      );
+    });
+    _changed();
+  }
+
+  Future<void> deleteFolder(String id) async {
+    await _edit('删除收藏夹', (txn) async {
+      await txn.delete(
+        'bookmark_folder_item',
+        where: 'account_id=? AND folder_id=?',
+        whereArgs: [accountId, id],
+      );
+      if (await txn.delete(
+            'bookmark_folder',
+            where: 'account_id=? AND folder_id=?',
+            whereArgs: [accountId, id],
+          ) !=
+          1)
+        throw StateError('Unknown folder');
+    });
+    _fresh.remove((accountId, id));
+  }
+
   Future<String> createFolder(String name, {TagQuery? rule}) async {
     if (rule != null && rule.terms.isEmpty) throw ArgumentError('Empty rule');
     final trimmed = name.trim();
@@ -692,15 +807,16 @@ class BookmarkLibraryStore {
       16,
       (_) => _random.nextInt(256).toRadixString(16).padLeft(2, '0'),
     ).join();
-    final db = await _database;
-    await db.rawInsert(
-      '''
+    await _edit('新建收藏夹', (db) async {
+      await db.rawInsert(
+        '''
       INSERT INTO bookmark_folder (account_id, folder_id, name, rule, position)
       SELECT ?, ?, ?, ?, COALESCE(MAX(position) + 1, 0)
       FROM bookmark_folder WHERE account_id = ?
     ''',
-      [accountId, id, trimmed, rule?.display, accountId],
-    );
+        [accountId, id, trimmed, rule?.display, accountId],
+      );
+    });
     return id;
   }
 
@@ -722,8 +838,7 @@ class BookmarkLibraryStore {
   }
 
   Future<void> reorderFolders(List<String> orderedIds) async {
-    final db = await _database;
-    await db.transaction((txn) async {
+    await _edit('调整顺序', (txn) async {
       final rows = await txn.query(
         'bookmark_folder',
         columns: ['folder_id'],
@@ -748,13 +863,15 @@ class BookmarkLibraryStore {
 
   Future<void> renameFolder(String id, String name) async {
     if (name.trim().isEmpty) throw ArgumentError('Empty name');
-    final count = await (await _database).update(
-      'bookmark_folder',
-      {'name': name.trim()},
-      where: 'account_id=? AND folder_id=? AND rule IS NULL',
-      whereArgs: [accountId, id],
-    );
-    if (count != 1) throw StateError('Missing manual folder');
+    await _edit('重命名', (db) async {
+      final count = await db.update(
+        'bookmark_folder',
+        {'name': name.trim()},
+        where: 'account_id=? AND folder_id=? AND rule IS NULL',
+        whereArgs: [accountId, id],
+      );
+      if (count != 1) throw StateError('Missing manual folder');
+    });
   }
 
   Future<Map<String, ({int total, int selected})>> folderCounts(
@@ -806,8 +923,7 @@ class BookmarkLibraryStore {
     final destinations = targets.toSet();
     if (destinations.isEmpty || destinations.contains(moveFrom))
       throw ArgumentError('Invalid destination');
-    final db = await _database;
-    await db.transaction((txn) async {
+    await _edit(moveFrom == null ? '加入收藏夹' : '移动作品', (txn) async {
       final manual = await txn.query(
         'bookmark_folder',
         columns: ['folder_id'],
@@ -847,15 +963,17 @@ class BookmarkLibraryStore {
     String folderId,
     Iterable<int> artworkIds,
   ) async {
-    final batch = (await _database).batch();
-    for (final id in artworkIds) {
-      batch.delete(
-        'bookmark_folder_item',
-        where: 'account_id = ? AND folder_id = ? AND artwork_id = ?',
-        whereArgs: [accountId, folderId, id],
-      );
-    }
-    await batch.commit(noResult: true);
+    await _edit('移除作品', (db) async {
+      final batch = db.batch();
+      for (final id in artworkIds) {
+        batch.delete(
+          'bookmark_folder_item',
+          where: 'account_id = ? AND folder_id = ? AND artwork_id = ?',
+          whereArgs: [accountId, folderId, id],
+        );
+      }
+      await batch.commit(noResult: true);
+    });
   }
 
   Future<Map<String, String>> smartRules() async {
@@ -874,13 +992,16 @@ class BookmarkLibraryStore {
   Future<void> updateSmartFolder(String id, String name, TagQuery rule) async {
     if (name.trim().isEmpty || rule.terms.isEmpty)
       throw ArgumentError('Empty folder');
-    final db = await _database;
-    await db.update(
-      'bookmark_folder',
-      {'name': name.trim(), 'rule': rule.display},
-      where: 'account_id = ? AND folder_id = ? AND rule IS NOT NULL',
-      whereArgs: [accountId, id],
-    );
+    await _edit('编辑智能收藏夹', (db) async {
+      if (await db.update(
+            'bookmark_folder',
+            {'name': name.trim(), 'rule': rule.display},
+            where: 'account_id = ? AND folder_id = ? AND rule IS NOT NULL',
+            whereArgs: [accountId, id],
+          ) !=
+          1)
+        throw StateError("Missing smart folder");
+    });
     _fresh.remove((accountId, id));
   }
 
@@ -1000,8 +1121,7 @@ class BookmarkLibraryStore {
     });
   }
 
-  /// Merge folders by ID. Keep the local index if one already exists.
-  Future<void> importBackup(String contents) async {
+  Map<String, dynamic> _parseBackup(String contents) {
     final backup = jsonDecode(contents);
     if (backup is! Map<String, dynamic> ||
         backup['version'] != 1 ||
@@ -1011,22 +1131,55 @@ class BookmarkLibraryStore {
         backup['cursors'] is! Map) {
       throw const FormatException('Unsupported backup or wrong Pixiv account.');
     }
-    final db = await _database;
-    await db.transaction((txn) async {
+    final ids = <String>{};
+    for (final folder in backup['folders'] as List) {
+      if (folder is! Map ||
+          folder['id'] is! String ||
+          (folder['id'] as String).isEmpty ||
+          folder['name'] is! String ||
+          (folder['name'] as String).trim().isEmpty) {
+        throw const FormatException('Invalid folder in backup.');
+      }
+      final id = folder['id'] as String;
+      final rule = folder['rule'];
+      if (rule != null &&
+          (rule is! String || TagQuery.parse(rule).terms.isEmpty))
+        throw const FormatException('Invalid smart folder');
+
+      if (!ids.add(id)) throw const FormatException('Duplicate folder');
+      _backupIds(folder['artworkIds']);
+    }
+    for (final visibility in BookmarkVisibility.values) {
+      _backupIds(backup['index'][visibility.name]);
+      final next = backup['cursors'][visibility.name];
+      if (next != null && !_validBackupCursor(next, visibility))
+        throw const FormatException('Invalid cursor');
+    }
+    return backup;
+  }
+
+  ({int manual, int smart, int public, int private}) previewBackup(
+    String contents,
+  ) {
+    final backup = _parseBackup(contents);
+    final folders = backup['folders'] as List;
+    final smart = folders.where((f) => f['rule'] != null).length;
+    return (
+      manual: folders.length - smart,
+      smart: smart,
+      public: _backupIds(backup['index']['public']).length,
+      private: _backupIds(backup['index']['private']).length,
+    );
+  }
+
+  /// Merge folders by ID. Keep the local index if one already exists.
+  Future<void> importBackup(String contents) async {
+    final backup = _parseBackup(contents);
+    await _edit('合并备份', (txn) async {
       final batch = txn.batch();
       for (final folder in backup['folders'] as List) {
-        if (folder is! Map ||
-            folder['id'] is! String ||
-            (folder['id'] as String).isEmpty ||
-            folder['name'] is! String ||
-            (folder['name'] as String).trim().isEmpty) {
-          throw const FormatException('Invalid folder in backup.');
-        }
         final id = folder['id'] as String;
         final rule = folder['rule'];
-        if (rule != null &&
-            (rule is! String || TagQuery.parse(rule).terms.isEmpty))
-          throw const FormatException('Invalid smart folder');
         batch.rawInsert(
           '''
           INSERT OR IGNORE INTO bookmark_folder

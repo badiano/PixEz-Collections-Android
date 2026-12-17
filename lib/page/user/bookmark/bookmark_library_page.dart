@@ -24,9 +24,9 @@ import 'package:waterfall_flow/waterfall_flow.dart';
 import 'bookmark_indexer.dart';
 import 'bookmark_library_store.dart';
 
-enum _LibraryAction { export, restore, rescan }
+enum _LibraryAction { export, restore, history, rescan }
 
-enum _FolderAction { open, create, smart, reorder, rename, apply }
+enum _FolderAction { open, create, smart, reorder, rename, apply, delete }
 
 class BookmarkLibraryPage extends StatefulWidget {
   const BookmarkLibraryPage({
@@ -498,16 +498,116 @@ class _BookmarkLibraryPageState extends State<BookmarkLibraryPage> {
     ];
   }
 
+  Future<bool> _confirmChange(
+    String title,
+    String message,
+    String action,
+  ) async {
+    if (!mounted) return false;
+    final approved = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text(title),
+        content: SingleChildScrollView(child: Text(message)),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx),
+            child: const Text('取消'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(ctx, true),
+            child: Text(action),
+          ),
+        ],
+      ),
+    );
+    return mounted && approved == true;
+  }
+
+  Future<void> _showHistory() async {
+    try {
+      final rows = await _library.history();
+      if (!mounted) return;
+      final choice = await showModalBottomSheet<int>(
+        context: context,
+        showDragHandle: true,
+        useSafeArea: true,
+        isScrollControlled: true,
+        builder: (ctx) => SafeArea(
+          child: FractionallySizedBox(
+            heightFactor: .78,
+            child: Column(
+              children: [
+                Text('收藏夹历史', style: Theme.of(ctx).textTheme.titleLarge),
+                const Padding(
+                  padding: EdgeInsets.fromLTRB(20, 10, 20, 14),
+                  child: Text('保留最近 10 次操作前的状态，仅存于本机。卸载或换机前请另行导出备份。'),
+                ),
+                Expanded(
+                  child: rows.isEmpty
+                      ? const Center(child: Text('整理收藏夹后，这里会自动留存记录'))
+                      : ListView.builder(
+                          itemCount: rows.length,
+                          itemBuilder: (context, i) {
+                            final row = rows[i];
+                            final stamp = row.time.toString().split('.').first;
+                            return ListTile(
+                              leading: const Icon(Icons.history),
+                              title: Text('${row.action}前'),
+                              subtitle: Text(
+                                '$stamp\n${row.folders} 个收藏夹 · ${row.items} 条手动归类',
+                              ),
+                              isThreeLine: true,
+                              trailing: const Icon(Icons.chevron_right),
+                              onTap: () => Navigator.pop(ctx, i),
+                            );
+                          },
+                        ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      );
+      if (choice == null || !mounted) return;
+      final row = rows[choice];
+      if (!await _confirmChange(
+        '恢复收藏夹？',
+        '将全部收藏夹恢复到 ${row.time.toString().split('.').first}，共 ${row.folders} 个夹。此后新增的夹和归类会被替换。\n\n当前状态也会保留在历史中。Pixiv 收藏和本机索引不变。',
+        '确认恢复',
+      ))
+        return;
+      await _library.restoreFolders(row.id);
+      if (!mounted) return;
+      await _useFolder(null);
+      if (mounted)
+        ScaffoldMessenger.of(
+          context,
+        ).showSnackBar(const SnackBar(content: Text('已恢复收藏夹，先前状态可在历史中找回')));
+    } catch (_) {
+      if (mounted) setState(() => _message = '无法读取或恢复历史，请重新打开收藏夹历史。');
+    }
+  }
+
   Future<void> _backup(bool restore) async {
     try {
       if (restore) {
         final bytes = await SAFPlugin.openFile();
         if (bytes == null) return;
-        await _library.importBackup(utf8.decode(bytes));
+        final contents = utf8.decode(bytes);
+        final summary = _library.previewBackup(contents);
+        if (!await _confirmChange(
+          '合并备份？',
+          '普通夹 ${summary.manual} 个 · 智能夹 ${summary.smart} 个\n公开索引 ${summary.public} 件 · 私密索引 ${summary.private} 件\n\n同一收藏夹会合并作品，保留本机名称和规则。已有索引不覆盖。收藏夹可从历史恢复，索引不随历史回退。',
+          '合并备份',
+        ))
+          return;
+        await _library.importBackup(contents);
+        if (!mounted) return;
         await _loadOrder();
       } else {
         final uri = await SAFPlugin.createFile(
-          'pixez-collections-${widget.accountId}.json',
+          'pixez-collections-${widget.accountId}-${DateTime.now().millisecondsSinceEpoch}.json',
           'application/json',
         );
         if (uri == null) return;
@@ -774,19 +874,34 @@ class _BookmarkLibraryPageState extends State<BookmarkLibraryPage> {
                                       maxLines: 1,
                                       overflow: TextOverflow.ellipsis,
                                     ),
-                                    trailing: IconButton(
-                                      tooltip: smart ? '编辑规则' : '重命名',
-                                      icon: Icon(
-                                        smart
-                                            ? Icons.tune
-                                            : Icons.edit_outlined,
-                                      ),
-                                      onPressed: () => choose(
-                                        smart
-                                            ? _FolderAction.smart
-                                            : _FolderAction.rename,
-                                        f.id,
-                                      ),
+                                    trailing: Row(
+                                      mainAxisSize: MainAxisSize.min,
+                                      children: [
+                                        IconButton(
+                                          tooltip: smart ? '编辑规则' : '重命名',
+                                          icon: Icon(
+                                            smart
+                                                ? Icons.tune
+                                                : Icons.edit_outlined,
+                                          ),
+                                          onPressed: () => choose(
+                                            smart
+                                                ? _FolderAction.smart
+                                                : _FolderAction.rename,
+                                            f.id,
+                                          ),
+                                        ),
+                                        IconButton(
+                                          tooltip: '删除收藏夹',
+                                          icon: const Icon(
+                                            Icons.delete_outline,
+                                          ),
+                                          onPressed: () => choose(
+                                            _FolderAction.delete,
+                                            f.id,
+                                          ),
+                                        ),
+                                      ],
                                     ),
                                     onTap: () =>
                                         choose(_FolderAction.open, f.id),
@@ -862,6 +977,29 @@ class _BookmarkLibraryPageState extends State<BookmarkLibraryPage> {
     );
     if (!mounted || choice == null) return;
     switch (choice.action) {
+      case _FolderAction.delete:
+        final target = folders.firstWhere((f) => f.id == choice.folder);
+        if (!await _confirmChange(
+          '删除「${target.name}」？',
+          '仅删除此夹和它的归类，不会取消 Pixiv 收藏，也不会影响其他夹。可从「更多 → 收藏夹历史」恢复。',
+          '删除',
+        ))
+          return;
+        await _library.deleteFolder(target.id);
+        if (!mounted) return;
+        if (current == target.id) await _useFolder(null);
+        if (mounted)
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(
+              content: const Text('已删除收藏夹'),
+              action: SnackBarAction(
+                label: '查看历史',
+                onPressed: () {
+                  if (mounted) unawaited(_showHistory());
+                },
+              ),
+            ),
+          );
       case _FolderAction.rename:
         final folder = folders.firstWhere((f) => f.id == choice.folder);
         final name = await _folderNameDialog(initial: folder.name);
@@ -1074,11 +1212,18 @@ class _BookmarkLibraryPageState extends State<BookmarkLibraryPage> {
                     unawaited(_backup(false));
                   case _LibraryAction.restore:
                     unawaited(_backup(true));
+                  case _LibraryAction.history:
+                    unawaited(_showHistory());
                   case _LibraryAction.rescan:
                     unawaited(_buildIndex(refresh: true));
                 }
               },
               itemBuilder: (_) => [
+                PopupMenuItem(
+                  value: _LibraryAction.history,
+                  enabled: !_indexing && !_syncing,
+                  child: const Text('收藏夹历史'),
+                ),
                 if (_complete)
                   PopupMenuItem(
                     value: _LibraryAction.rescan,
