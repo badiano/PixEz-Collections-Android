@@ -14,6 +14,7 @@
  *
  */
 
+import 'package:pixez/component/scroll_speed.dart';
 import 'dart:math';
 
 import 'package:easy_refresh/easy_refresh.dart';
@@ -157,7 +158,7 @@ class _WorksPageState extends State<WorksPage> {
               return Observer(
                 builder: (_) {
                   return CustomScrollView(
-                    physics: phy,
+                    physics: VerticalSpeed(parent: phy),
                     key: PageStorageKey<String>(widget.portal),
                     slivers: [
                       SliverPinnedOverlapInjector(

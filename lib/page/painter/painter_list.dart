@@ -14,6 +14,7 @@
  *
  */
 
+import 'package:pixez/component/scroll_speed.dart';
 import 'package:easy_refresh/easy_refresh.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:pixez/component/feed_progress.dart';
@@ -82,6 +83,7 @@ class _PainterListState extends State<PainterList> {
         onRefresh: () => _painterListStore.fetch(),
         child: _painterListStore.users.isNotEmpty
             ? CustomScrollView(
+                            physics: const VerticalSpeed(),
                 controller: _scrollController,
                 slivers: [
                   if (widget.header != null)

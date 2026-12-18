@@ -1,3 +1,4 @@
+import 'package:pixez/component/scroll_speed.dart';
 import 'package:pixez/page/hello/recom/feed_preferences.dart';
 /*
  * Copyright (C) 2020. by perol_notsf, All rights reserved
@@ -84,6 +85,8 @@ class _HomeFeedState extends State<_HomeFeed>
       useSafeArea: true,
       builder: (_) => FeedPreferences(
         memory: source.memory,
+        bookmarkTopics: source.bookmarkTopics,
+        viewedTopics: source.viewedTopics,
         resolve: source.concept,
         tags: work?.tags.map((t) => t.name).toList() ?? const [],
       ),
@@ -366,7 +369,7 @@ class _HomeFeedState extends State<_HomeFeed>
       },
       child: CustomScrollView(
         controller: _scrollController,
-        physics: physics,
+        physics: VerticalSpeed(parent: physics),
         slivers: [
           SliverToBoxAdapter(
             child: Container(height: MediaQuery.of(context).padding.top),

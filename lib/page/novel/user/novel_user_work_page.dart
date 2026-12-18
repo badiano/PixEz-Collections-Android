@@ -14,6 +14,7 @@
  *
  */
 
+import 'package:pixez/component/scroll_speed.dart';
 import 'package:easy_refresh/easy_refresh.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_mobx/flutter_mobx.dart';
@@ -73,7 +74,7 @@ class _NovelUserWorkPageState extends State<NovelUserWorkPage> {
                 final userIsMe = accountStore.now != null &&
                     accountStore.now!.userId == widget.id.toString();
                 return CustomScrollView(
-                  physics: phy,
+                  physics: VerticalSpeed(parent: phy),
                   key: PageStorageKey("novel_bookmark"),
                   slivers: [
                     userIsMe

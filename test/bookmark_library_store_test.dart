@@ -1,4 +1,6 @@
 import 'dart:convert';
+import 'package:pixez/component/scroll_speed.dart';
+import 'package:easy_refresh/easy_refresh.dart';
 import 'package:pixez/page/hello/recom/feed_preferences.dart';
 import 'package:pixez/er/prefer.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -133,6 +135,147 @@ void main() {
     expect(FeedMemory(841).fresh, isFalse);
     await memory.reset();
     expect(FeedMemory(840).mutedTags, isEmpty);
+  });
+
+  testWidgets('speed saves, cancels, resets and changes real vertical drags', (
+    tester,
+  ) async {
+    await Prefer.init();
+    await tester.pumpWidget(
+      _navigationApp(const pixez_ui.Scaffold(body: SpeedSetting())),
+    );
+    for (final cancel in [true, false]) {
+      await tester.tap(find.text('上下滑动速度'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('2.0×'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text(cancel ? '取消' : '保存'));
+      await tester.pumpAndSettle();
+      expect(VerticalSpeed.current, cancel ? 1 : 2);
+    }
+    final controller = pixez_ui.ScrollController(initialScrollOffset: 500);
+    addTearDown(controller.dispose);
+    await tester.pumpWidget(
+      _navigationApp(
+        pixez_ui.Scaffold(
+          body: EasyRefresh.builder(
+            onRefresh: () async {},
+            childBuilder: (_, physics) => pixez_ui.ListView.builder(
+              controller: controller,
+              physics: VerticalSpeed(parent: physics),
+              itemExtent: 50,
+              itemCount: 200,
+              itemBuilder: (_, i) => pixez_ui.Text('row $i'),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    final finger = await tester.startGesture(const pixez_ui.Offset(200, 400));
+    await finger.moveBy(const pixez_ui.Offset(0, -50));
+    await tester.pump();
+    final origin = controller.offset;
+    await finger.moveBy(const pixez_ui.Offset(0, -60));
+    await tester.pump();
+    expect(controller.offset - origin, closeTo(120, 0.1));
+    await finger.moveBy(const pixez_ui.Offset(0, 40));
+    await tester.pump();
+    expect(controller.offset - origin, closeTo(40, 0.1));
+    await finger.up();
+    await tester.pumpAndSettle();
+    await tester.pumpWidget(
+      _navigationApp(const pixez_ui.Scaffold(body: SpeedSetting())),
+    );
+    await tester.tap(find.text('上下滑动速度'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('恢复默认'));
+    await tester.pump();
+    await tester.tap(find.text('保存'));
+    await tester.pumpAndSettle();
+    expect(VerticalSpeed.current, 1);
+  });
+
+  test('speed keeps edge pull and horizontal distance unchanged', () {
+    pixez_ui.FixedScrollMetrics metrics(
+      double pixels,
+      pixez_ui.AxisDirection axis,
+    ) => pixez_ui.FixedScrollMetrics(
+      minScrollExtent: 0,
+      maxScrollExtent: 600,
+      pixels: pixels,
+      viewportDimension: 200,
+      axisDirection: axis,
+      devicePixelRatio: 1,
+    );
+    const physics = VerticalSpeed(preview: 3);
+    expect(
+      physics.applyPhysicsToUserOffset(
+        metrics(0, pixez_ui.AxisDirection.down),
+        30,
+      ),
+      30,
+    );
+    expect(
+      physics.applyPhysicsToUserOffset(
+        metrics(500, pixez_ui.AxisDirection.right),
+        30,
+      ),
+      30,
+    );
+    expect(
+      physics.applyPhysicsToUserOffset(
+        metrics(600, pixez_ui.AxisDirection.down),
+        -30,
+      ),
+      -30,
+    );
+    expect(
+      const VerticalSpeed(preview: .5).applyPhysicsToUserOffset(
+        metrics(300, pixez_ui.AxisDirection.down),
+        -30,
+      ),
+      -15,
+    );
+  });
+
+  test('profile separates and merges aliases and respects recent switch', () {
+    final memory = FeedMemory(1919);
+    final profile = HomeInterests()
+      ..memory = memory
+      ..add([
+        (id: 1, author: 10, tags: ['GBC', 'ガルクラ', '漫画']),
+      ], bookmarks: true)
+      ..add([
+        (id: 2, author: 20, tags: ['夜景']),
+      ], bookmarks: false);
+    expect(profile.bookmarkTopics, ['GBC']);
+    expect(profile.viewedTopics, ['夜景']);
+    final a = _artwork(31)
+      ..isBookmarked = false
+      ..tags = [Tags(name: '海')];
+    final b = _artwork(32)
+      ..isBookmarked = false
+      ..tags = [Tags(name: '夜景')];
+    expect(profile.rank([a, b], {}, 1), [b]);
+    memory.useRecent = false;
+    expect(profile.rank([a, b], {}, 1), [a]);
+    memory.mutedTags.add(tagKey('夜景'));
+    expect(profile.rank([a, b], {}, 2), [a]);
+  });
+
+  test('similarly rated results rotate topics across authors', () {
+    final profile = HomeInterests();
+    final works = [
+      for (var i = 0; i < 3; i++)
+        _artwork(100 + i)
+          ..isBookmarked = false
+          ..user.id = i
+          ..tags = [
+            Tags(name: ['gbc', 'ガルクラ', '夜景'][i]),
+          ],
+    ];
+    expect(profile.rank(works, {}, 3).map((w) => w.id), [100, 102, 101]);
   });
 
   testWidgets('tag picker groups aliases and saves only explicit choices', (

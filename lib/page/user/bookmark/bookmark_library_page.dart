@@ -1,3 +1,4 @@
+import 'package:pixez/component/scroll_speed.dart';
 import 'dart:async';
 import 'dart:convert';
 import 'dart:math';
@@ -1620,7 +1621,7 @@ class _BookmarkLibraryPageState extends State<BookmarkLibraryPage> {
           onRefresh: widget._searchOnly ? _runSearch : _syncLatest,
           childBuilder: (context, physics) => WaterfallFlow.builder(
             key: ValueKey((_folder, _start, _shuffled)),
-            physics: AlwaysScrollableScrollPhysics(parent: physics),
+            physics: VerticalSpeed(parent: AlwaysScrollableScrollPhysics(parent: physics)),
             padding: const EdgeInsets.all(5),
             gridDelegate: SliverWaterfallFlowDelegateWithFixedCrossAxisCount(
               crossAxisCount: columns,

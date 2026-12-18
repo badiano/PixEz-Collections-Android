@@ -14,6 +14,7 @@
  *
  */
 
+import 'package:pixez/component/scroll_speed.dart';
 import 'dart:async';
 import 'dart:io';
 import 'dart:math';
@@ -284,7 +285,7 @@ class _BookMarkNestedPageState extends State<BookMarkNestedPage> {
                       accountStore.now != null &&
                       accountStore.now!.userId == widget.id.toString();
                   return CustomScrollView(
-                    physics: phy,
+                    physics: VerticalSpeed(parent: phy),
                     key: PageStorageKey<String>(widget.portal),
                     slivers: [
                       userIsMe

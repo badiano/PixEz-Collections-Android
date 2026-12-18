@@ -1,3 +1,4 @@
+import 'package:pixez/component/scroll_speed.dart';
 import 'package:easy_refresh/easy_refresh.dart';
 import 'package:flutter/foundation.dart';
 import 'package:material_ui/material_ui.dart';
@@ -109,7 +110,7 @@ class _IllustSeriesPageState extends ConsumerState<IllustSeriesPage> {
                     },
                     childBuilder: (context, physics) {
                       return CustomScrollView(
-                        physics: physics,
+                        physics: VerticalSpeed(parent: physics),
                         slivers: [
                           SliverToBoxAdapter(
                             child: Column(

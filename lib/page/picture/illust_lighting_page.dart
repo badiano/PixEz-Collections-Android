@@ -14,6 +14,7 @@
  *
  */
 
+import 'package:pixez/component/scroll_speed.dart';
 import 'dart:io';
 
 import 'package:bot_toast/bot_toast.dart';
@@ -545,6 +546,7 @@ class _IllustVerticalPageState extends State<IllustVerticalPage>
                   _buildPhotoPage(context, data, index, _photoHeight(data)),
             )
           : CustomScrollView(
+              physics: const VerticalSpeed(),
               controller: _scrollController,
               slivers: [
                 if (leading != null) leading,

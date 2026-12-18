@@ -35,6 +35,7 @@ class FeedMemory {
     less.addAll((data['less'] as List? ?? []).cast<int>());
     liked.addAll((data['liked'] as List? ?? []).cast<String>());
     mutedTags.addAll((data['mutedTags'] as List? ?? []).cast<String>());
+    useRecent = data['useRecent'] != false;
     fresh = data['fresh'] == true;
     style =
         FeedStyle.values.where((e) => e.name == data['style']).firstOrNull ??
@@ -48,6 +49,7 @@ class FeedMemory {
   final less = <int>{};
   FeedStyle style = FeedStyle.balanced;
   bool fresh = false;
+  bool useRecent = true;
   final mutedTags = <String>{};
   final liked = <String>{};
   void prune() {
@@ -80,6 +82,7 @@ class FeedMemory {
       'liked': liked.toList(),
       'mutedTags': mutedTags.toList(),
       'fresh': fresh,
+      'useRecent': useRecent,
       'style': style.name,
     }),
   );
@@ -108,6 +111,7 @@ HomeInterests buildLongTerm(List<Map<String, Object?>> rows) {
     profile.add(samples, bookmarks: true);
     if (scope == 'public') profile._public.addAll(samples.map((s) => s.id));
   }
+  profile.bookmarkTopics; // Prepare the long-term summary in the worker.
   return profile;
 }
 
@@ -116,6 +120,19 @@ class HomeInterests {
   final TagQuery topics;
   final _authors = <int, double>{};
   final _tags = <String, double>{};
+  final _recentTags = <String, double>{};
+  final _recentAuthors = <int, double>{};
+  final _names = <String, String>{};
+  List<String>? _top;
+  List<String> _summary(Map<String, double> weights) {
+    final sorted = weights.keys.toList()
+      ..sort((a, b) => weights[b]!.compareTo(weights[a]!));
+    return sorted.take(10).map((key) => _names[key] ?? key).toList();
+  }
+
+  List<String> get bookmarkTopics => _top ??= _summary(_tags);
+  List<String> get viewedTopics => _summary(_recentTags);
+  bool get _useRecent => memory?.useRecent ?? true;
   final _saved = <int>{};
   final _viewed = <int>{};
   final _public = <int>[];
@@ -124,9 +141,13 @@ class HomeInterests {
   String _resolve(String key) => links[key] ?? history?.links[key] ?? key;
   HomeInterests? history;
   double _tagScore(String tag) =>
-      (_tags[tag] ?? 0) + (history?._tags[tag] ?? 0);
+      (_tags[tag] ?? 0) +
+      (history?._tags[tag] ?? 0) +
+      (_useRecent ? 2.5 * (_recentTags[tag] ?? 0) : 0);
   double _authorScore(int id) =>
-      (_authors[id] ?? 0) + (history?._authors[id] ?? 0);
+      (_authors[id] ?? 0) +
+      (history?._authors[id] ?? 0) +
+      (_useRecent ? (_recentAuthors[id] ?? 0) : 0);
   bool saved(int id) =>
       _saved.contains(id) || (history?._saved.contains(id) ?? false);
   String concept(String name) => _resolve(tagKey(name));
@@ -158,6 +179,12 @@ class HomeInterests {
     if (topics.matches(work, TagLexicon(history?.links ?? links)))
       return '符合你的推荐标签';
     if (_liked(work)) return '符合你选择多推荐的标签';
+    if (_useRecent) {
+      for (final tag in work.tags) {
+        if (_recentTags.containsKey(concept(tag.name)))
+          return '近期浏览过「${tag.name}」相关作品';
+      }
+    }
     if (_authorScore(work.user.id) > 0) return '你曾收藏或浏览这位作者的作品';
     for (final tag in work.tags) {
       if (_tagScore(concept(tag.name)) > 0)
@@ -188,18 +215,26 @@ class HomeInterests {
       .toSet();
 
   void add(Iterable<InterestSample> samples, {required bool bookmarks}) {
+    final authors = bookmarks ? _authors : _recentAuthors;
+    final tags = bookmarks ? _tags : _recentTags;
+    if (bookmarks) _top = null;
     for (final (index, item) in samples.indexed) {
       if (bookmarks) {
-        if (!_saved.add(item.id)) continue;
+        if (saved(item.id)) continue;
+        _saved.add(item.id);
       } else if (!_viewed.add(item.id) || saved(item.id)) {
         continue;
       }
       final weight = bookmarks
           ? 0.35 + 3.65 / (1 + index / 80)
-          : 1 / (1 + index / 30);
-      _authors[item.author] = (_authors[item.author] ?? 0) + weight;
-      for (final tag in _labels(item.tags)) {
-        _tags[tag] = (_tags[tag] ?? 0) + weight;
+          : 1 / (1 + index / 20);
+      authors[item.author] = (authors[item.author] ?? 0) + weight;
+      final counted = <String>{};
+      for (final label in item.tags) {
+        final tag = concept(label);
+        if (!specific(tag) || !counted.add(tag)) continue;
+        _names.putIfAbsent(tag, () => label);
+        tags[tag] = (tags[tag] ?? 0) + weight;
       }
     }
   }
@@ -235,10 +270,15 @@ class HomeInterests {
             !work.isBookmarked &&
             !saved(work.id) &&
             _allowed(work))
-          (work: work, score: _score(work)),
+          (
+            work: work,
+            score: _score(work),
+            labels: _workKeys(work).where(specific).toSet(),
+          ),
     ];
     final result = <Illusts>[];
     final counts = <int, int>{};
+    final recentTopics = <Set<String>>[];
     while (pool.isNotEmpty && result.length < limit) {
       var best = 0;
       var high = double.negativeInfinity;
@@ -247,12 +287,16 @@ class HomeInterests {
       for (final (index, item) in pool.indexed) {
         final author = item.work.user.id;
         final recent = result.lastOrNull?.user.id == author;
+        final overlap = recentTopics
+            .where((tags) => tags.any(item.labels.contains))
+            .length;
         final score =
             (explore
                 ? (_viewed.contains(item.work.id) ? -12.0 : 0.0)
                 : item.score) -
             (memory?.seen.containsKey(item.work.id) == true ? 24 : 0) -
             (memory?.less.contains(author) == true ? 18 : 0) -
+            (explore ? 0 : overlap * 1.35) -
             3 * (counts[author] ?? 0) -
             (recent ? 10 : 0);
         if (score > high) {
@@ -260,7 +304,10 @@ class HomeInterests {
           best = index;
         }
       }
-      final work = pool.removeAt(best).work;
+      final pick = pool.removeAt(best);
+      recentTopics.add(pick.labels);
+      if (recentTopics.length > 3) recentTopics.removeAt(0);
+      final work = pick.work;
       counts[work.user.id] = (counts[work.user.id] ?? 0) + 1;
       result.add(work);
     }
@@ -273,6 +320,17 @@ class HomeRecommendations {
   final FeedMemory memory;
   String reason(Illusts work) => _profile.reason(work);
   String concept(String name) => _profile.concept(name);
+  List<String> get bookmarkTopics =>
+      [...?_profile.history?.bookmarkTopics, ..._profile.bookmarkTopics]
+          .map(concept)
+          .toSet()
+          .take(10)
+          .map(
+            (key) =>
+                _profile.history?._names[key] ?? _profile._names[key] ?? key,
+          )
+          .toList();
+  List<String> get viewedTopics => _profile.viewedTopics;
   bool excluded(Illusts work) =>
       _profile._workKeys(work).any(memory.mutedTags.contains);
   static (int, int, Future<HomeInterests>)? _cached;

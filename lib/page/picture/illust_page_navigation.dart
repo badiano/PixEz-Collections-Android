@@ -1,3 +1,4 @@
+import 'package:pixez/component/scroll_speed.dart';
 import 'dart:async';
 
 import 'package:flutter/gestures.dart';
@@ -188,6 +189,7 @@ class IllustPaginatedViewState extends State<IllustPaginatedView> {
           child: NotificationListener<ScrollNotification>(
             onNotification: _onScroll,
             child: CustomScrollView(
+              physics: const VerticalSpeed(),
               key: ValueKey(_scrollRevision),
               controller: widget.controller,
               center: _centerKey,
@@ -390,6 +392,7 @@ class _IllustThumbnailPage extends StatelessWidget {
     return Scaffold(
       appBar: AppBar(title: Text('页面预览 · ${pages.length} 页')),
       body: GridView.builder(
+        physics: const VerticalSpeed(),
         padding: const EdgeInsets.all(8),
         gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
           crossAxisCount: 3,

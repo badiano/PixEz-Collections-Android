@@ -14,6 +14,7 @@
  *
  */
 
+import 'package:pixez/component/scroll_speed.dart';
 import 'dart:math';
 
 import 'package:easy_refresh/easy_refresh.dart';
@@ -172,7 +173,7 @@ class _LightingListState extends State<LightingList> {
             _store.fetchNext();
           },
           childBuilder: (context, physics) => WaterfallFlow.builder(
-            physics: physics,
+            physics: VerticalSpeed(parent: physics),
             controller: widget.isNested ?? false ? null : _scrollController,
             padding: EdgeInsets.all(5.0),
             itemCount: _store.iStores.length,
@@ -287,7 +288,7 @@ class _LightingListState extends State<LightingList> {
         },
         childBuilder: ((context, physics) {
           return CustomScrollView(
-            physics: physics,
+            physics: VerticalSpeed(parent: physics),
             controller: widget.isNested ?? false ? null : _scrollController,
             slivers: [
               SliverToBoxAdapter(

@@ -14,6 +14,7 @@
  *
  */
 
+import 'package:pixez/component/scroll_speed.dart';
 import 'dart:io';
 
 import 'package:material_ui/material_ui.dart';
@@ -216,6 +217,7 @@ class _SettingPageState extends State<SettingPage> {
                         }));
                       },
                     ),
+                    const SpeedSetting(),
                     ListTile(
                       leading: Icon(Icons.settings),
                       title: Text(I18n.of(context).quality_setting),

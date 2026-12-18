@@ -1,3 +1,4 @@
+import 'package:pixez/component/scroll_speed.dart';
 import 'package:easy_refresh/easy_refresh.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_hooks/flutter_hooks.dart';
@@ -46,7 +47,7 @@ class _State extends ConsumerState<NovelWatchList> {
       },
       childBuilder: (context, physics) {
         return CustomScrollView(
-          physics: physics,
+          physics: VerticalSpeed(parent: physics),
           slivers: [
             SliverList(
               delegate: SliverChildBuilderDelegate((context, index) {

@@ -14,6 +14,7 @@
  *
  */
 
+import 'package:pixez/component/scroll_speed.dart';
 import 'package:easy_refresh/easy_refresh.dart';
 import 'package:pixez/component/pixez_default_header.dart';
 import 'package:pixez/exts.dart';
@@ -87,7 +88,7 @@ class _NovelRecomPageState extends State<NovelRecomPage>
       refreshOnStart: true,
       childBuilder: (context, physics) => Observer(builder: (context) {
         return CustomScrollView(
-          physics: physics,
+          physics: VerticalSpeed(parent: physics),
           slivers: [
             SliverAppBar(
               elevation: 0.0,

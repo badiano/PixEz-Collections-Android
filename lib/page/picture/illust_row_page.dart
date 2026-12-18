@@ -14,6 +14,7 @@
  *
  */
 
+import 'package:pixez/component/scroll_speed.dart';
 import 'package:bot_toast/bot_toast.dart';
 import 'package:easy_refresh/easy_refresh.dart';
 import 'package:material_ui/material_ui.dart';
@@ -372,6 +373,7 @@ class _IllustRowPageState extends State<IllustRowPage>
                               trailing: [bottom],
                             )
                           : CustomScrollView(
+                            physics: const VerticalSpeed(),
                               slivers: [
                                 ..._buildPhotoList(data, centerType, height),
                                 bottom,
@@ -387,6 +389,7 @@ class _IllustRowPageState extends State<IllustRowPage>
                             _aboutStore.next();
                           },
                           child: CustomScrollView(
+                            physics: const VerticalSpeed(),
                             controller: _scrollController,
                             slivers: [
                               SliverToBoxAdapter(
