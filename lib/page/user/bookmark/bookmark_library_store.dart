@@ -104,9 +104,10 @@ class BookmarkLibraryStore {
   static Future<Database> _open() async {
     return openDatabase(
       path.join(await getDatabasesPath(), 'bookmark_library.db'),
-      version: 5,
+      version: 6,
       onConfigure: (db) => db.execute('PRAGMA foreign_keys = ON'),
       onUpgrade: (db, oldVersion, _) async {
+        if (oldVersion < 6) await db.execute(_createAliases);
         if (oldVersion < 5) await _createHistory(db);
         if (oldVersion < 4) {
           await db.execute("ALTER TABLE bookmark_folder ADD COLUMN rule TEXT");
@@ -134,6 +135,7 @@ class BookmarkLibraryStore {
         }
       },
       onCreate: (db, version) async {
+        await db.execute(_createAliases);
         await _createHistory(db);
         final batch = db.batch();
         batch.execute('''
@@ -361,6 +363,55 @@ class BookmarkLibraryStore {
     return rows.map((row) => row['artwork_id'] as int).toList();
   }
 
+  static const _createAliases =
+      'CREATE TABLE custom_aliases(account_id INTEGER PRIMARY KEY, groups_json TEXT NOT NULL)';
+  Future<List<List<String>>> customAliases([DatabaseExecutor? executor]) async {
+    final db = executor ?? await _database;
+    final rows = await db.query(
+      'custom_aliases',
+      where: 'account_id=?',
+      whereArgs: [accountId],
+    );
+    if (rows.isEmpty) return [];
+    return validateAliases(jsonDecode(rows.single['groups_json'] as String));
+  }
+
+  static List<List<String>> validateAliases(Object? value) {
+    if (value is! List) throw const FormatException('词典格式错误');
+    final result = <List<String>>[];
+    final used = <String>{};
+    for (final row in value) {
+      if (row is! List || row.any((v) => v is! String))
+        throw const FormatException('标签格式错误');
+      final names = row.cast<String>().map((s) => s.trim()).toSet().toList();
+      if (names.length < 2 || names.length > 10)
+        throw const FormatException('每组需要 2 至 10 个不同写法');
+      final keys = <String>{};
+      for (final name in names) {
+        final key = tagKey(name);
+        if (key.isEmpty ||
+            name.length > 64 ||
+            RegExp(r'[\s(),，]|^[+#＃-]').hasMatch(name) ||
+            ['OR', 'AND'].contains(name.toUpperCase()))
+          throw const FormatException('请使用单个标签，不含空格、括号或搜索运算符');
+        if (used.contains(key)) throw FormatException('「$name」已在另一组中');
+        keys.add(key);
+      }
+      used.addAll(keys);
+      result.add(names);
+    }
+    return result;
+  }
+
+  Future<void> saveAliases(List<List<String>> groups) async {
+    final checked = validateAliases(groups);
+    await (await _database).insert('custom_aliases', {
+      'account_id': accountId,
+      'groups_json': jsonEncode(checked),
+    }, conflictAlgorithm: ConflictAlgorithm.replace);
+    _changed();
+  }
+
   static (int, int, Future<TagLexicon>)? _dictionary;
   Future<TagLexicon> dictionary() async {
     final current = _dictionary;
@@ -368,7 +419,10 @@ class BookmarkLibraryStore {
     if (current != null && current.$1 == accountId && current.$2 == rev)
       return current.$3;
     final task = recommendationRows().then(
-      (rows) => compute(buildTagLexicon, rows),
+      (rows) async => compute(_buildDictionary, (
+        rows: rows,
+        groups: await customAliases(),
+      )),
     );
     _dictionary = (accountId, rev, task);
     try {
@@ -1023,7 +1077,11 @@ class BookmarkLibraryStore {
     ''',
       [accountId],
     );
-    final ids = await compute(_matchSmart, (rule: rule, rows: rows));
+    final ids = await compute(_matchSmart, (
+      rule: rule,
+      rows: rows,
+      groups: await customAliases(),
+    ));
     await db.transaction((txn) async {
       final batch = txn.batch();
       batch.delete(
@@ -1094,6 +1152,7 @@ class BookmarkLibraryStore {
       }
       return jsonEncode({
         'version': 1,
+        'aliases': await customAliases(txn),
         'accountId': accountId,
         'folders': [
           for (final folder in folders)
@@ -1155,6 +1214,7 @@ class BookmarkLibraryStore {
       if (next != null && !_validBackupCursor(next, visibility))
         throw const FormatException('Invalid cursor');
     }
+    if (backup.containsKey("aliases")) validateAliases(backup["aliases"]);
     return backup;
   }
 
@@ -1176,6 +1236,20 @@ class BookmarkLibraryStore {
   Future<void> importBackup(String contents) async {
     final backup = _parseBackup(contents);
     await _edit('合并备份', (txn) async {
+      if (backup.containsKey('aliases')) {
+        final groups = await customAliases(txn);
+        final used = groups.expand((g) => g).map(tagKey).toSet();
+        for (final group in validateAliases(backup['aliases'])) {
+          if (!group.map(tagKey).any(used.contains)) {
+            groups.add(group);
+            used.addAll(group.map(tagKey));
+          }
+        }
+        await txn.insert('custom_aliases', {
+          'account_id': accountId,
+          'groups_json': jsonEncode(groups),
+        }, conflictAlgorithm: ConflictAlgorithm.replace);
+      }
       final batch = txn.batch();
       for (final folder in backup['folders'] as List) {
         final id = folder['id'] as String;
@@ -1246,7 +1320,10 @@ class BookmarkLibraryStore {
   }
 }
 
-List<int> _matchSmart(({String rule, List<Map<String, Object?>> rows}) data) {
+List<int> _matchSmart(
+  ({String rule, List<Map<String, Object?>> rows, List<List<String>> groups})
+  data,
+) {
   final query = TagQuery.parse(data.rule);
   final keys = <String, String>{};
   for (final row in data.rows) {
@@ -1254,7 +1331,7 @@ List<int> _matchSmart(({String rule, List<Map<String, Object?>> rows}) data) {
       keys.putIfAbsent(label, () => tagKey(label));
     }
   }
-  final links = learnTagLinks(data.rows);
+  final links = learnTagLinks(data.rows, data.groups);
   String resolve(String key) => links[key] ?? key;
   final include = query.terms.map(tagKey).map(resolve).toSet();
   final must = query.must.map(tagKey).map(resolve).toSet();
@@ -1279,7 +1356,10 @@ List<int> _matchSmart(({String rule, List<Map<String, Object?>> rows}) data) {
 
 /// Use actual Pixiv translations, never mere co-occurrence. Ambiguous
 /// translations must not bridge unrelated original tags.
-Map<String, String> learnTagLinks(List<Map<String, Object?>> rows) {
+Map<String, String> learnTagLinks(
+  List<Map<String, Object?>> rows, [
+  List<List<String>> groups = const [],
+]) {
   final labels = <String>{};
   final names = <String, Set<String>>{};
   for (final row in rows) {
@@ -1305,12 +1385,28 @@ Map<String, String> learnTagLinks(List<Map<String, Object?>> rows) {
     if (!names.containsKey(entry.key))
       links[entry.key] = links[entry.value] ?? entry.value;
   }
+  final owners = <String, String>{
+    for (final group in groups)
+      for (final name in group) tagKey(name): tagKey(group.first),
+  };
+  links.updateAll((key, target) => owners[target] ?? target);
+  links.addAll(owners);
   return links;
 }
 
-TagLexicon buildTagLexicon(List<Map<String, Object?>> rows) {
-  final links = learnTagLinks(rows);
-  final forms = <String, Set<String>>{};
+TagLexicon _buildDictionary(
+  ({List<Map<String, Object?>> rows, List<List<String>> groups}) data,
+) => buildTagLexicon(data.rows, data.groups);
+
+TagLexicon buildTagLexicon(
+  List<Map<String, Object?>> rows, [
+  List<List<String>> groups = const [],
+]) {
+  final links = learnTagLinks(rows, groups);
+  final forms = <String, Set<String>>{
+    for (final group in groups)
+      tagKey(group.first): {...group, ...group.expand(tagAliases)},
+  };
   final labels = <String>{};
   for (final row in rows) {
     labels.addAll((row['tag_labels'] as String? ?? '').split('\n'));

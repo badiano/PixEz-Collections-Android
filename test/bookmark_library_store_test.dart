@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'package:pixez/page/search/alias_page.dart';
 import 'package:pixez/component/scroll_speed.dart';
 import 'package:easy_refresh/easy_refresh.dart';
 import 'package:pixez/page/hello/recom/feed_preferences.dart';
@@ -422,6 +423,135 @@ void main() {
       expect(await store.folderArtworkIds(folder), [1, 2, 3, 4]);
     },
   );
+
+  test('depth stops at ten pages or immediately after changed query', () async {
+    final first = Recommend(illusts: [_artwork(1)], nextUrl: '2');
+    var calls = 0;
+    Future<Recommend> next(String cursor) async {
+      calls++;
+      final id = int.parse(cursor);
+      return Recommend(illusts: [_artwork(id)], nextUrl: (id + 1).toString());
+    }
+
+    final results = await searchWindow(first, next, pages: 10);
+    expect(results.illusts.length, 10);
+    expect(results.nextUrl, '11');
+    expect(calls, 9);
+    calls = 0;
+    final changed = await searchWindow(
+      first,
+      next,
+      pages: 10,
+      active: () => calls < 2,
+    );
+    expect(changed.nextUrl, '4');
+    expect(calls, 2);
+  });
+
+  test('personal search keeps coverage and exactness before preferences', () {
+    final memory = FeedMemory(2020)..liked.add('forest');
+    final profile = HomeInterests()..memory = memory;
+    final works = [
+      for (final item in ['sky', 'forest', 'sea'])
+        _artwork(item.length)
+          ..isBookmarked = false
+          ..tags = [Tags(name: 'cat'), Tags(name: item)],
+    ];
+    final partial = _artwork(77)
+      ..isBookmarked = false
+      ..tags = [Tags(name: 'catgirl'), Tags(name: 'forest')];
+    final ranked = orderSearchPage(
+      [partial, ...works],
+      'cat',
+      SearchOrder.personal,
+      affinity: profile.searchAffinity,
+    );
+    expect(ranked.first, works[1]);
+    expect(ranked.last, partial);
+    expect(
+      orderSearchPage(
+        works,
+        'cat',
+        SearchOrder.original,
+        affinity: profile.searchAffinity,
+      ),
+      works,
+    );
+  });
+
+  test(
+    'alias changes propagate to folders, local and remote search and profiles',
+    () async {
+      final store = BookmarkLibraryStore(2021);
+      await store.prependArtworks(BookmarkVisibility.public, [
+        _artwork(11)..tags = [Tags(name: '星空乐队')],
+        _artwork(12)..tags = [Tags(name: '星空バンド')],
+        _artwork(13)..tags = [Tags(name: 'SBextra')],
+      ]);
+      final folder = await store.createFolder('星', rule: TagQuery.parse('SB'));
+      expect(await store.folderArtworkIds(folder), isEmpty);
+      await store.dictionary();
+      await store.saveAliases([
+        ['星空乐队', '星空バンド', 'SB'],
+      ]);
+      final lex = await store.dictionary();
+      expect(lex.resolve('sb'), lex.resolve('星空バンド'));
+      expect(TagQuery.parse('SB').remote(lex), contains('星空バンド'));
+      expect(await store.folderArtworkIds(folder), unorderedEquals([11, 12]));
+      expect(await store.searchArtworkIds('sb'), unorderedEquals([11, 12]));
+      expect(await store.suggestTags('sb'), contains('星空乐队'));
+      final profile = await HomeRecommendations.longTerm(store);
+      expect(profile.concept('sb'), profile.concept('星空乐队'));
+      final backup = jsonDecode(await store.exportBackup());
+      final target = BookmarkLibraryStore(2022);
+      expect(await target.customAliases(), isEmpty);
+      await target.importBackup(jsonEncode({...backup, 'accountId': 2022}));
+      expect(await target.customAliases(), await store.customAliases());
+      await target.saveAliases([
+        ['Other', 'SB'],
+      ]);
+      await target.importBackup(jsonEncode({...backup, 'accountId': 2022}));
+      expect((await target.customAliases()).single.first, 'Other');
+      await expectLater(
+        store.saveAliases([
+          ['one', 'SB'],
+          ['two', 'sb'],
+        ]),
+        throwsFormatException,
+      );
+      await store.saveAliases([]);
+      expect(await store.folderArtworkIds(folder), isEmpty);
+      expect((await store.dictionary()).resolve('SB'), 'sb');
+    },
+  );
+
+  testWidgets('dictionary editor saves a group and filters it by alias', (
+    tester,
+  ) async {
+    final library = BookmarkLibraryStore(2023);
+    await tester.runAsync(() async {
+      await tester.pumpWidget(_navigationApp(AliasPage(library: library)));
+      await _waitFor(tester, find.text('新建别名组'));
+    });
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('新建别名组'));
+    await tester.pumpAndSettle();
+    await tester.enterText(
+      find.byType(pixez_ui.TextFormField),
+      '星空乐队,StarryBand',
+    );
+    await tester.runAsync(() async {
+      await tester.tap(find.text('保存'));
+      await _waitFor(tester, find.text('星空乐队'));
+    });
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byType(pixez_ui.TextField), 'star');
+    await tester.pump();
+    expect(find.text('星空乐队'), findsOneWidget);
+    await tester.enterText(find.byType(pixez_ui.TextField), 'other');
+    await tester.pump();
+    expect(find.text('没有匹配的别名'), findsOneWidget);
+  });
 
   test(
     'search windows combine three pages, deduplicate, and preserve retry cursor',

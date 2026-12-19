@@ -32,6 +32,8 @@ import 'package:pixez/main.dart';
 import 'package:pixez/network/api_client.dart';
 import 'package:pixez/page/search/result_illust_store.dart';
 import 'package:pixez/page/search/search_order.dart';
+import 'package:pixez/page/user/bookmark/bookmark_library_store.dart';
+import 'package:pixez/page/hello/recom/home_recommendations.dart';
 import 'package:pixez/page/search/tag_query.dart';
 import 'package:pixez/page/search/suggest/search_suggestion_page.dart';
 
@@ -101,6 +103,8 @@ class _ResultIllustListState extends State<ResultIllustList> {
   List<int> _bookmarkNumList = [];
   bool recordRememberCurrentSelection = false;
   bool inited = false;
+  int _depth = 3;
+  int _generation = 0;
   SearchOrder _order = SearchOrder.relevance;
   SearchFilters _filters = SearchFilters();
 
@@ -292,9 +296,31 @@ class _ResultIllustListState extends State<ResultIllustList> {
                     ),
                   if (_order != SearchOrder.original &&
                       _order != SearchOrder.newest)
-                    Text(
-                      '每批最多 3 页',
-                      style: Theme.of(context).textTheme.bodySmall,
+                    PopupMenuButton<int>(
+                      tooltip: '搜索深度',
+                      initialValue: _depth,
+                      onSelected: (value) => setState(() {
+                        _depth = value;
+                        _changeQueryParams();
+                      }),
+                      itemBuilder: (_) => [
+                        for (final n in [1, 3, 6, 10])
+                          CheckedPopupMenuItem(
+                            value: n,
+                            checked: n == _depth,
+                            child: Text(
+                              n == 1
+                                  ? '快速 · 1 页'
+                                  : n == 3
+                                  ? '标准 · 最多 3 页'
+                                  : '深度 · 最多 $n 页',
+                            ),
+                          ),
+                      ],
+                      child: Chip(
+                        avatar: const Icon(Icons.layers_outlined, size: 18),
+                        label: Text('每批最多 $_depth 页'),
+                      ),
                     ),
                 ],
               ),
@@ -435,6 +461,9 @@ class _ResultIllustListState extends State<ResultIllustList> {
   void _changeQueryParams() {
     final query = normalizeSearch(widget.word);
     final rule = TagQuery.parse(query);
+    final generation = ++_generation;
+    final depth = _depth;
+    HomeInterests? profile;
     final order = _order;
     final target = searchTarget;
     final tagSearch = target != search_target[2];
@@ -450,11 +479,13 @@ class _ResultIllustListState extends State<ResultIllustList> {
     final interests = <String>{};
     final multi = order != SearchOrder.original && order != SearchOrder.newest;
     futureGet = ApiForceSource(
-      expandPage: multi
+      expandPage: multi && depth > 1
           ? (first) => searchWindow(
               first,
               (cursor) async =>
                   Recommend.fromJson((await apiClient.getNext(cursor)).data),
+              pages: depth,
+              active: () => mounted && generation == _generation,
             )
           : null,
       orderPage: (page) => orderSearchPage(
@@ -463,14 +494,29 @@ class _ResultIllustListState extends State<ResultIllustList> {
         order,
         lexicon: lexicon,
         interests: interests,
+        affinity: profile?.searchAffinity,
         tagSearch: tagSearch,
       ),
       futureGet: (force) async {
         seen.clear();
         interests.clear();
         if (tagSearch) lexicon = await searchLexicon();
+        if (viewer != null && order == SearchOrder.personal) {
+          profile = HomeInterests()
+            ..memory = FeedMemory(viewer)
+            ..links = lexicon.links;
+          try {
+            profile!.history = await HomeRecommendations.longTerm(
+              BookmarkLibraryStore(viewer),
+            ).timeout(const Duration(seconds: 3));
+          } catch (_) {
+            /* A cold library can still rank by recent interests. */
+          }
+        }
         if (viewer != null &&
-            (filters.hideSeen || order == SearchOrder.relevance)) {
+            (filters.hideSeen ||
+                order == SearchOrder.relevance ||
+                profile?.memory?.useRecent == true)) {
           try {
             final history = IllustPersistProvider();
             await history.open();
@@ -479,11 +525,13 @@ class _ResultIllustListState extends State<ResultIllustList> {
               seen.addAll(
                 await history.viewedIds(viewer, includeLegacy: legacy),
               );
-            if (order == SearchOrder.relevance) {
+            if (order == SearchOrder.relevance ||
+                profile?.memory?.useRecent == true) {
               final recent = await history.recentViews(
                 viewer,
                 includeLegacy: legacy,
               );
+              profile?.add(recent, bookmarks: false);
               interests.addAll(
                 recent.take(60).expand((row) => row.tags).map(lexicon.resolve),
               );

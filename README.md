@@ -1,10 +1,24 @@
 # PixEz 收藏版 · Android ARM64
 
+原项目 **[PixEz Flutter · Notsfsssf/pixez-flutter](https://github.com/Notsfsssf/pixez-flutter)**
+
+这是我基于 PixEz Flutter 做的个人自用修改版，和原项目没有官方关联。因为收藏的作品越来越多，想让以前喜欢的作品更容易翻出来，就陆续加了收藏夹、随机浏览、搜索和推荐等功能。感兴趣的朋友欢迎下载试用！
+
+感谢原作者和所有贡献者。如果遇到收藏版特有的问题，请在本仓库反馈。
+
 [下载最新安装包](https://github.com/badiano/PixEz-Collections-Android/releases/latest) · [所有版本](https://github.com/badiano/PixEz-Collections-Android/releases)
 
 首次安装或从 v12 升级时，在 Assets 下载 `PixEz-Collections-v*-arm64.apk` 并确认安装。已安装收藏版的用户请保留旧版，直接覆盖更新。无需 GitHub 账号。
 
 从 v13 起，应用启动和回到前台时会自动检查公开发行版，成功检查后 6 小时内不重复提醒。也可以在「更多 → 收藏版更新」随时检查，包括曾跳过的版本。点「下载更新」后可查看进度或取消。首次更新时请按系统提示允许此来源安装应用，并在安装界面确认。更新检查不会上传收藏内容、浏览记录或 Pixiv 凭据。
+
+## v20 搜索深度、个性化排序与标签词典
+
+在在线作品搜索的排序栏中点「每批最多 3 页」，可选 1、3、6、10 页。页数越多，请求次数和等待时间也越多。每批获取的结果先去重再排序，遇到超时会保留已取得的作品。原排序和最新发布沿用单页加载。
+
+「个性化排序」优先匹配关键词和标签，再结合本机已索引的收藏、近期浏览和推荐偏好调整同等匹配的作品。偏好仅影响顺序，首页关闭近期浏览加权后，此模式也不使用近期浏览加权。
+
+在「更多 → 标签词典」新建别名组，每行一个标签或用逗号分隔，首行为主标签。例如「星空乐队,StarryBand,星空バンド」。每组 2 至 10 个写法，使用不带空格的单个标签。点击已有分组可修改。词典按账号保存在本机，重新搜索或刷新推荐时生效。在线查询会向 Pixiv 发送相关写法。导出的收藏备份包含自定义词典，导入时跳过与本机重叠的分组。收藏夹历史不会回退词典。
 
 ## v19 上下滑动速度与兴趣画像
 
@@ -16,7 +30,7 @@
 
 收藏整理右上角「更多 → 收藏夹历史」按账号保存最近 10 次操作前的状态。新建、重命名、调整顺序、编辑规则、加入、移动、移除、删除、合并备份及恢复前都自动保存。点击某次记录并确认后，全部收藏夹回到该时间点。恢复前的状态也会保存，可再次恢复。普通夹恢复手动归类，智能夹按恢复的规则和最新索引重新计算。收藏索引和 Pixiv 账号数据不回退。
 
-在收藏夹列表中点击垃圾桶并确认，可删除本机收藏夹。导入备份前会显示普通夹、智能夹、公开及私密索引数量。导出仍使用兼容旧版的 JSON 文件，只包含当前收藏夹、作品 ID、规则及索引进度，未加密，请妥善保管。历史只存在当前设备，清除应用数据或卸载前请先导出。
+在收藏夹列表中点击垃圾桶并确认，可删除本机收藏夹。导入备份前会显示普通夹、智能夹、公开及私密索引数量。导出仍使用兼容旧版的 JSON 文件，包含当前收藏夹、作品 ID、规则、自定义词典及索引进度，未加密，请妥善保管。历史只存在当前设备，清除应用数据或卸载前请先导出。
 
 ## v17 收藏夹整理
 
@@ -40,7 +54,7 @@ v15 将智能收藏夹的标签别名用于作品、小说的标签搜索、收�
 
 点组合标签按钮，可分别填写任选、必含和排除条件。例如输入「gbc OR 孤独摇滚 +吉他 -漫画」，表示任选一个作品主题，同时要求吉他，排除漫画。
 
-在线作品搜索可以切换智能排序、精确标签、近期热门、冷门佳作、随机浏览等模式。扩展排序每批最多合并三页结果，跨页去重后再排序。可以按作品类型、方向、页数和收藏数筛选，隐藏看过或已收藏的作品，并保存一组常用条件。
+在线作品搜索可以切换智能排序、精确标签、近期热门、冷门佳作、随机浏览等模式。扩展排序默认每批最多合并三页结果，跨页去重后再排序。可以按作品类型、方向、页数和收藏数筛选，隐藏看过或已收藏的作品，并保存一组常用条件。
 
 ## 智能收藏夹
 
@@ -64,8 +78,8 @@ v15 将智能收藏夹的标签别名用于作品、小说的标签搜索、收�
 
 1. 准备 Flutter、Android SDK、Rust 和 Android ARM64 编译目标。在本机 Gradle 用户配置里设置 `pixezLibraryBuild=true`。
 2. 执行 `flutter pub get --no-example --enforce-lockfile`，再分别在 `plugins/rhttp/rhttp` 和项目根目录运行 `dart run build_runner build`。
-3. 运行 `flutter test test/collection_update_test.dart test/collection_migration_test.dart test/bookmark_library_store_test.dart`。使用原安装包对应的本机签名环境执行 `flutter build apk --release --target-platform android-arm64 --split-per-abi --dart-define=COLLECTIONS_VERSION=19`。收藏版沿用最初测试安装时的本机 debug 签名，换密钥后无法覆盖安装。
-4. 后续发布同步递增 Gradle 中的收藏版版本号、版本名和上述版本参数。核对应用 ID、版本号和签名证书后再上传到 GitHub Releases。使用 `v13` 这样的整数标签，上传 `PixEz-Collections-v19-arm64.apk` 并设为最新正式版。发布后用 `dart tool/verify_collection_release.dart 19` 从公开地址下载，验证版本与 SHA-256。请勿上传密钥或包含本机登录信息的文件。
+3. 运行 `flutter test test/collection_update_test.dart test/collection_migration_test.dart test/bookmark_library_store_test.dart`。使用原安装包对应的本机签名环境执行 `flutter build apk --release --target-platform android-arm64 --split-per-abi --dart-define=COLLECTIONS_VERSION=20`。收藏版沿用最初测试安装时的本机 debug 签名，换密钥后无法覆盖安装。
+4. 后续发布同步递增 Gradle 中的收藏版版本号、版本名和上述版本参数。核对应用 ID、版本号和签名证书后再上传到 GitHub Releases。使用 `v13` 这样的整数标签，上传 `PixEz-Collections-v20-arm64.apk` 并设为最新正式版。发布后用 `dart tool/verify_collection_release.dart 20` 从公开地址下载，验证版本与 SHA-256。请勿上传密钥或包含本机登录信息的文件。
 
 ---
 

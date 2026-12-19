@@ -96,8 +96,14 @@ class FeedMemory {
   }
 }
 
-HomeInterests buildLongTerm(List<Map<String, Object?>> rows) {
-  final profile = HomeInterests()..links = learnTagLinks(rows);
+HomeInterests _customProfile(
+  ({List<Map<String, Object?>> rows, List<List<String>> groups}) data,
+) => buildLongTerm(data.rows, data.groups);
+HomeInterests buildLongTerm(
+  List<Map<String, Object?>> rows, [
+  List<List<String>> groups = const [],
+]) {
+  final profile = HomeInterests()..links = learnTagLinks(rows, groups);
   for (final scope in ['public', 'private']) {
     final samples = rows
         .where((row) => row['visibility'] == scope)
@@ -261,6 +267,15 @@ class HomeInterests {
         (_viewed.contains(work.id) ? 12 : 0);
   }
 
+  double searchAffinity(Illusts work) {
+    final negative =
+        memory?.less.contains(work.user.id) == true ||
+        memory?.hidden.contains(work.id) == true ||
+        (memory != null && _workKeys(work).any(memory!.mutedTags.contains));
+    if (negative) return -1;
+    return (_score(work) / 15).clamp(-1.0, 1.0).toDouble();
+  }
+
   List<Illusts> rank(List<Illusts> candidates, Set<int> shown, int limit) {
     final unique = <int>{};
     final pool = [
@@ -334,13 +349,17 @@ class HomeRecommendations {
   bool excluded(Illusts work) =>
       _profile._workKeys(work).any(memory.mutedTags.contains);
   static (int, int, Future<HomeInterests>)? _cached;
-  Future<HomeInterests> _longTerm(BookmarkLibraryStore library) async {
+  static Future<HomeInterests> longTerm(BookmarkLibraryStore library) async {
+    final viewer = library.accountId;
     final revision = library.revision;
     final cached = _cached;
     if (cached != null && cached.$1 == viewer && cached.$2 == revision)
       return cached.$3;
     final task = library.recommendationRows().then(
-      (rows) => compute(buildLongTerm, rows),
+      (rows) async => compute(_customProfile, (
+        rows: rows,
+        groups: await library.customAliases(),
+      )),
     );
     _cached = (viewer, revision, task);
     try {
@@ -410,7 +429,7 @@ class HomeRecommendations {
   Future<void> _refreshProfile() async {
     final library = BookmarkLibraryStore(viewer);
     final history = IllustPersistProvider();
-    final saved = _optional(() async => [await _longTerm(library)]);
+    final saved = _optional(() async => [await longTerm(library)]);
     final latest = _optional(() async {
       final response = await apiClient.getBookmarksIllust(
         viewer,

@@ -15,6 +15,8 @@
  */
 
 import 'package:pixez/component/scroll_speed.dart';
+import 'package:pixez/page/search/alias_page.dart';
+import 'package:pixez/page/user/bookmark/bookmark_library_store.dart';
 import 'dart:io';
 
 import 'package:material_ui/material_ui.dart';
@@ -218,6 +220,15 @@ class _SettingPageState extends State<SettingPage> {
                       },
                     ),
                     const SpeedSetting(),
+                    if (int.tryParse(accountStore.now?.userId ?? '') case final int viewer)
+                      ListTile(
+                        leading: const Icon(Icons.translate),
+                        title: const Text('标签词典'),
+                        subtitle: const Text('合并同一主题的缩写、译名和全称'),
+                        onTap: () => Navigator.of(context).push(MaterialPageRoute(
+                          builder: (_) => AliasPage(library: BookmarkLibraryStore(viewer)),
+                        )),
+                      ),
                     ListTile(
                       leading: Icon(Icons.settings),
                       title: Text(I18n.of(context).quality_setting),

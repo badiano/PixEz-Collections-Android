@@ -599,7 +599,7 @@ class _BookmarkLibraryPageState extends State<BookmarkLibraryPage> {
         final summary = _library.previewBackup(contents);
         if (!await _confirmChange(
           '合并备份？',
-          '普通夹 ${summary.manual} 个 · 智能夹 ${summary.smart} 个\n公开索引 ${summary.public} 件 · 私密索引 ${summary.private} 件\n\n同一收藏夹会合并作品，保留本机名称和规则。已有索引不覆盖。收藏夹可从历史恢复，索引不随历史回退。',
+          '普通夹 ${summary.manual} 个 · 智能夹 ${summary.smart} 个\n公开索引 ${summary.public} 件 · 私密索引 ${summary.private} 件\n\n同一收藏夹会合并作品，保留本机名称和规则。已有索引不覆盖。词典只导入不冲突的别名组。收藏夹历史不回退索引和词典。',
           '合并备份',
         ))
           return;
@@ -1621,7 +1621,9 @@ class _BookmarkLibraryPageState extends State<BookmarkLibraryPage> {
           onRefresh: widget._searchOnly ? _runSearch : _syncLatest,
           childBuilder: (context, physics) => WaterfallFlow.builder(
             key: ValueKey((_folder, _start, _shuffled)),
-            physics: VerticalSpeed(parent: AlwaysScrollableScrollPhysics(parent: physics)),
+            physics: VerticalSpeed(
+              parent: AlwaysScrollableScrollPhysics(parent: physics),
+            ),
             padding: const EdgeInsets.all(5),
             gridDelegate: SliverWaterfallFlowDelegateWithFixedCrossAxisCount(
               crossAxisCount: columns,

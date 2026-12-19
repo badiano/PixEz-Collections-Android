@@ -6,6 +6,7 @@ import 'package:pixez/page/search/tag_query.dart';
 
 enum SearchOrder {
   relevance('智能排序'),
+  personal('个性化排序'),
   exact('精确标签'),
   bookmarks('高收藏'),
   recent('近期热门'),
@@ -27,6 +28,7 @@ Future<Recommend> searchWindow(
   Recommend first,
   Future<Recommend> Function(String) next, {
   int pages = 3,
+  bool Function()? active,
 }) async {
   final seen = <int>{};
   final cursors = <String>{};
@@ -38,8 +40,9 @@ Future<Recommend> searchWindow(
     final cursor = page.nextUrl;
     if (cursor == null || cursor.isEmpty || !cursors.add(cursor))
       return Recommend(illusts: items);
-    final left = const Duration(milliseconds: 2600) - clock.elapsed;
-    if (i >= pages || left.isNegative) break;
+    final left =
+        Duration(milliseconds: pages <= 3 ? 2600 : pages * 850) - clock.elapsed;
+    if (i >= pages || left.isNegative || active?.call() == false) break;
     try {
       page = await next(cursor).timeout(left);
     } catch (_) {
@@ -114,6 +117,7 @@ List<Illusts> orderSearchPage(
   SearchOrder order, {
   TagLexicon lexicon = const TagLexicon(),
   Set<String> interests = const {},
+  double Function(Illusts)? affinity,
   bool tagSearch = true,
 }) {
   final rule = TagQuery.parse(query);
@@ -176,6 +180,11 @@ List<Illusts> orderSearchPage(
       SearchOrder.recent => log(1 + likes) / pow(1 + days / 7, 0.7),
       SearchOrder.discovery => quality * log(1 + likes) / sqrt(1 + likes / 500),
       SearchOrder.bookmarks => likes.toDouble(),
+      SearchOrder.personal =>
+        coverage * (terms.length * 3 + 1) +
+            strength +
+            .38 * (affinity?.call(work) ?? 0) +
+            min(.20, log(likes + 1) / 60),
       _ =>
         coverage * (terms.length * 3 + 1) +
             strength +
