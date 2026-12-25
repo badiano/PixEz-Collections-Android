@@ -581,6 +581,34 @@ void main() {
     },
   );
 
+  test('group rules round trip and keep alternatives together', () async {
+    final store = BookmarkLibraryStore(22801);
+    final works = [
+      _artwork(1)..tags = [Tags(name: 'ガルクラ'), Tags(name: '吉他')],
+      _artwork(2)..tags = [Tags(name: '孤独摇滚'), Tags(name: '夜景')],
+      _artwork(3)..tags = [Tags(name: 'GBC')],
+      _artwork(4)..tags = [Tags(name: '吉他')],
+    ];
+    await store.prependArtworks(BookmarkVisibility.public, works);
+    final groups = [
+      ['gbc', '孤独摇滚'],
+      ['吉他', '夜景'],
+    ];
+    final q = TagQuery.grouped(groups);
+    expect(TagQuery.parse(q.display).mode, TagMode.any);
+    final folder = await store.createFolder('多组', rule: q);
+    expect(await store.folderArtworkIds(folder), [1, 2, 3, 4]);
+    final all = TagQuery.grouped(groups, mode: TagMode.all);
+    expect(TagQuery.parse(all.display).groups, groups);
+    await store.updateSmartFolder(folder, '交集', all);
+    expect(await store.folderArtworkIds(folder), [1, 2]);
+    expect(await store.searchArtworkIds(all.display), [1, 2]);
+    expect(
+      TagQuery.parse('[花(春) OR 海] AND [夏] +雨 -云').display,
+      '[花(春) OR 海] AND [夏] +雨 -云',
+    );
+  });
+
   test(
     'combined tags work across folders, local keyword search and online exact ranking',
     () async {

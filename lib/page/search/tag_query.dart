@@ -136,14 +136,89 @@ class TagQuery {
   final List<String> exclusions;
   final TagMode mode;
   final List<String> must;
+  final List<List<String>> groups;
   const TagQuery(
     this.terms,
     this.mode, [
     this.exclusions = const [],
     this.must = const [],
+    this.groups = const [],
   ]);
 
+  factory TagQuery.grouped(
+    Iterable<List<String>> input, {
+    TagMode mode = TagMode.any,
+    List<String> exclusions = const [],
+    List<String> must = const [],
+  }) {
+    final groups = [
+      for (final g in input)
+        if (g.isNotEmpty) List<String>.unmodifiable(g.toSet()),
+    ];
+    return TagQuery(
+      groups.expand((g) => g).toSet().toList(),
+      mode,
+      exclusions,
+      must,
+      groups,
+    );
+  }
+
+  bool accepts(bool Function(String) hit) {
+    if (groups.isEmpty)
+      return mode == TagMode.all ? terms.every(hit) : terms.any(hit);
+    bool matchesGroup(List<String> g) => g.any(hit);
+    return mode == TagMode.all
+        ? groups.every(matchesGroup)
+        : groups.any(matchesGroup);
+  }
+
+  // Brackets leave parentheses in Pixiv character tags intact.
+  static final _bracket = RegExp(r'\[([^\[\]]+)\]');
+  static TagQuery? _readGroups(String text) {
+    if (!text.startsWith('[')) return null;
+    final groups = <List<String>>[];
+    String? join;
+    int offset = 0;
+    for (final match in _bracket.allMatches(text)) {
+      final op = text.substring(offset, match.start).trim();
+      if (groups.isEmpty
+          ? op.isNotEmpty
+          : (op != 'AND' && op != 'OR') || (join != null && join != op))
+        return null;
+      if (groups.isNotEmpty) join = op;
+      final tags = match[1]!.split(' OR ').map((t) => t.trim()).toList();
+      if (tags.any((t) => t.isEmpty)) return null;
+      groups.add(tags);
+      offset = match.end;
+    }
+    if (groups.isEmpty) return null;
+    final rest = text
+        .substring(offset)
+        .trim()
+        .split(RegExp(r'\s+'))
+        .where((t) => t.isNotEmpty);
+    if (rest.any(
+      (t) => t.length < 2 || !t.startsWith('+') && !t.startsWith('-'),
+    ))
+      return null;
+    return TagQuery.grouped(
+      groups,
+      mode: join == 'AND' ? TagMode.all : TagMode.any,
+      exclusions: [
+        for (final t in rest)
+          if (t.startsWith('-')) t,
+      ],
+      must: [
+        for (final t in rest)
+          if (t.startsWith('+')) t.substring(1),
+      ],
+    );
+  }
+
   factory TagQuery.parse(String input, {TagMode? mode}) {
+    final grouped = _readGroups(input.trim());
+    if (grouped != null) return grouped;
     final words = input
         .trim()
         .replaceAll(
@@ -178,14 +253,17 @@ class TagQuery {
     );
   }
 
-  List<String> get editable => [
-    ...terms,
-    for (final term in must) '+$term',
-    ...exclusions,
-  ];
+  List<String> get editable => groups.isNotEmpty
+      ? [display]
+      : [...terms, for (final term in must) '+$term', ...exclusions];
 
   String get display => [
-    if (terms.isNotEmpty) terms.join(mode == TagMode.any ? ' OR ' : ' '),
+    if (groups.isNotEmpty)
+      groups
+          .map((g) => '[' + g.join(' OR ') + ']')
+          .join(mode == TagMode.any ? ' OR ' : ' AND ')
+    else if (terms.isNotEmpty)
+      terms.join(mode == TagMode.any ? ' OR ' : ' '),
     for (final tag in must) '+$tag',
     ...exclusions,
   ].join(' ');
@@ -215,7 +293,9 @@ class TagQuery {
     }
 
     return [
-      if (mode == TagMode.any && terms.isNotEmpty)
+      if (groups.isNotEmpty && mode == TagMode.all)
+        for (final g in groups) group(g.expand(expand))
+      else if (mode == TagMode.any && terms.isNotEmpty)
         group(terms.expand(expand))
       else
         for (final term in terms) group(expand(term)),
@@ -247,7 +327,7 @@ class TagQuery {
     });
     if (!must.every(hit) || exclusions.any((word) => hit(word.substring(1))))
       return false;
-    return mode == TagMode.all ? terms.every(hit) : terms.any(hit);
+    return accepts(hit);
   }
 
   (String, List<String>) sql(
@@ -294,7 +374,13 @@ class TagQuery {
     }
 
     final clauses = [
-      if (terms.isNotEmpty)
+      if (groups.isNotEmpty)
+        '(' +
+            groups
+                .map((g) => '(' + g.map(group).join(' OR ') + ')')
+                .join(mode == TagMode.all ? ' AND ' : ' OR ') +
+            ')'
+      else if (terms.isNotEmpty)
         '(' +
             terms.map(group).join(mode == TagMode.all ? ' AND ' : ' OR ') +
             ')',

@@ -2073,7 +2073,10 @@ class _SmartEditorState extends State<_SmartEditor> {
         text.split(RegExp(r'\s+')).last,
       ).toList(),
     );
-    if (text.isEmpty || text.trimRight() != text) return;
+    if (TagQuery.parse(text).groups.isNotEmpty ||
+        text.isEmpty ||
+        text.trimRight() != text)
+      return;
     timer = Timer(const Duration(milliseconds: 300), () async {
       try {
         final tags = await widget.library.suggestTags(text);
@@ -2122,15 +2125,31 @@ class _SmartEditorState extends State<_SmartEditor> {
                     style: Theme.of(context).textTheme.titleLarge,
                   ),
                 ),
-                CombineTagsButton(
-                  local: true,
-                  initial: rule,
-                  apply: (result) {
+                TextButton(
+                  onPressed: () async {
+                    final result = await showTagGroups(
+                      context,
+                      rule,
+                      local: true,
+                      library: widget.library,
+                    );
+                    if (!mounted || result == null) return;
                     mode = result.mode;
-                    input.text = result.editable.join(' ');
+                    input.text = result.display;
                     changed();
                   },
+                  child: const Text('分组选择'),
                 ),
+                if (rule.groups.isEmpty)
+                  CombineTagsButton(
+                    local: true,
+                    initial: rule,
+                    apply: (result) {
+                      mode = result.mode;
+                      input.text = result.editable.join(' ');
+                      changed();
+                    },
+                  ),
               ],
             ),
             const SizedBox(height: 8),
@@ -2142,7 +2161,8 @@ class _SmartEditorState extends State<_SmartEditor> {
             TextField(
               controller: input,
               autofocus: true,
-              maxLength: 120,
+              maxLines: 3,
+              minLines: 1,
               onChanged: (_) => changed(),
               decoration: const InputDecoration(
                 labelText: '标签用空格分隔，减号排除',
@@ -2166,7 +2186,7 @@ class _SmartEditorState extends State<_SmartEditor> {
                   ],
                 ),
               ),
-            if (rule.terms.length > 1)
+            if (rule.groups.isEmpty && rule.terms.length > 1)
               TagModePicker(
                 mode: mode,
                 onChanged: (v) => setState(() => mode = v),

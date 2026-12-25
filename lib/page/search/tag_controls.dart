@@ -261,3 +261,300 @@ class _CombineTagsState extends State<_CombineTags> {
     );
   }
 }
+
+Future<TagQuery?> showTagGroups(
+  BuildContext context,
+  TagQuery initial, {
+  required bool local,
+  BookmarkLibraryStore? library,
+}) {
+  FocusScope.of(context).unfocus();
+  return showModalBottomSheet<TagQuery>(
+    context: context,
+    isScrollControlled: true,
+    useSafeArea: true,
+    builder: (_) => _TagGroups(initial, local, library),
+  );
+}
+
+class _TagGroups extends StatefulWidget {
+  const _TagGroups(this.initial, this.local, this.library);
+  final TagQuery initial;
+  final bool local;
+  final BookmarkLibraryStore? library;
+  @override
+  State<_TagGroups> createState() => _TagGroupsState();
+}
+
+class _TagGroupsState extends State<_TagGroups> {
+  final input = TextEditingController();
+  final scroll = ScrollController();
+  final groups = <List<String>>[];
+  int active = 0;
+  TagMode mode = TagMode.any;
+  late final List<String> must = [...widget.initial.must];
+  late final List<String> exclusions = [...widget.initial.exclusions];
+  Timer? timer;
+  int generation = 0;
+  List<String> suggestions = [];
+  bool loading = false;
+
+  @override
+  void initState() {
+    super.initState();
+    final rule = widget.initial;
+    if (rule.groups.isNotEmpty) {
+      groups.addAll(rule.groups.map((g) => g.toList()));
+    } else if (rule.mode == TagMode.all && rule.terms.length > 1) {
+      groups.addAll(rule.terms.map((t) => [t]));
+    } else {
+      groups.add(rule.terms.toList());
+    }
+    if (groups.length > 1) mode = rule.mode;
+  }
+
+  @override
+  void dispose() {
+    timer?.cancel();
+    input.dispose();
+    scroll.dispose();
+    super.dispose();
+  }
+
+  void suggest(String value) {
+    final word = value.trim();
+    timer?.cancel();
+    final id = ++generation;
+    bool valid(String t) =>
+        t.isNotEmpty && !t.contains(RegExp(r'[\[\]\r\n]| OR '));
+    setState(() {
+      suggestions = valid(word)
+          ? {word, ...aliasSuggestions(word).where(valid)}.toList()
+          : [];
+      loading = suggestions.isNotEmpty;
+    });
+    if (!loading) return;
+    timer = Timer(const Duration(milliseconds: 240), () async {
+      void add(Iterable<String> tags) {
+        if (mounted && generation == id)
+          setState(
+            () => suggestions = {...suggestions, ...tags.where(valid)}.toList(),
+          );
+      }
+
+      Future<void> local() async {
+        try {
+          var library = widget.library;
+          if (library == null) {
+            final user = int.tryParse(accountStore.now?.userId ?? '');
+            if (user == null) return;
+            library = BookmarkLibraryStore(user);
+          }
+          add(await library.suggestTags(word, limit: 60));
+        } catch (_) {
+          /* Input and built-in aliases are always available. */
+        }
+      }
+
+      Future<void> online() async {
+        if (widget.local) return;
+        try {
+          final words = await apiClient.getSearchAutoCompleteKeywords(word);
+          add(words.tags.map((t) => t.name));
+        } catch (_) {
+          /* Keep local matches offline. */
+        }
+      }
+
+      await Future.wait([local(), online()]);
+      if (mounted && generation == id) setState(() => loading = false);
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final selected = groups[active];
+    final query = TagQuery.grouped(
+      groups,
+      mode: mode,
+      must: must,
+      exclusions: exclusions,
+    );
+    final theme = Theme.of(context);
+    return Padding(
+      padding: EdgeInsets.only(bottom: MediaQuery.viewInsetsOf(context).bottom),
+      child: FractionallySizedBox(
+        heightFactor: .94,
+        child: SafeArea(
+          top: false,
+          child: Column(
+            children: [
+              Padding(
+                padding: const EdgeInsets.fromLTRB(16, 8, 12, 0),
+                child: Row(
+                  children: [
+                    Expanded(
+                      child: Text('分组选择', style: theme.textTheme.titleLarge),
+                    ),
+                    TextButton(
+                      onPressed: () => Navigator.pop(context),
+                      child: const Text('取消'),
+                    ),
+                    FilledButton(
+                      onPressed: query.terms.isEmpty
+                          ? null
+                          : () => Navigator.pop(context, query),
+                      child: const Text('应用分组'),
+                    ),
+                  ],
+                ),
+              ),
+              Expanded(
+                child: ListView(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 16,
+                    vertical: 8,
+                  ),
+                  children: [
+                    if (groups.length > 1) ...[
+                      const Text('组间关系 · 每组内匹配任一标签'),
+                      TagModePicker(
+                        mode: mode,
+                        onChanged: (v) => setState(() => mode = v),
+                      ),
+                    ] else
+                      const Text('组内匹配任一标签（OR），可连续点选'),
+                    Row(
+                      children: [
+                        Expanded(
+                          child: SingleChildScrollView(
+                            controller: scroll,
+                            scrollDirection: Axis.horizontal,
+                            child: Row(
+                              spacing: 6,
+                              children: [
+                                for (int i = 0; i < groups.length; i++)
+                                  ChoiceChip(
+                                    label: Text(
+                                      '第${i + 1}组 · ${groups[i].length}',
+                                    ),
+                                    selected: active == i,
+                                    onSelected: (_) =>
+                                        setState(() => active = i),
+                                  ),
+                              ],
+                            ),
+                          ),
+                        ),
+                        IconButton(
+                          tooltip: '添加一组',
+                          icon: const Icon(Icons.add_circle_outline),
+                          onPressed: () {
+                            setState(() {
+                              active = groups.length;
+                              groups.add([]);
+                            });
+                            WidgetsBinding.instance.addPostFrameCallback((_) {
+                              if (scroll.hasClients)
+                                scroll.jumpTo(scroll.position.maxScrollExtent);
+                            });
+                          },
+                        ),
+                        if (groups.length > 1)
+                          IconButton(
+                            tooltip: '删除当前组',
+                            icon: const Icon(Icons.remove_circle_outline),
+                            onPressed: () => setState(() {
+                              groups.removeAt(active);
+                              if (active >= groups.length) active--;
+                            }),
+                          ),
+                      ],
+                    ),
+                    TextField(
+                      controller: input,
+                      onChanged: suggest,
+                      decoration: InputDecoration(
+                        hintText: '输入关键词，点选下方标签',
+                        prefixIcon: const Icon(Icons.search),
+                        suffixIcon: input.text.isEmpty
+                            ? null
+                            : IconButton(
+                                tooltip: '清空输入',
+                                onPressed: () {
+                                  input.clear();
+                                  suggest('');
+                                },
+                                icon: const Icon(Icons.close),
+                              ),
+                        border: const OutlineInputBorder(),
+                      ),
+                    ),
+                    if (loading) const LinearProgressIndicator(),
+                    const SizedBox(height: 8),
+                    if (input.text.isNotEmpty && suggestions.isEmpty)
+                      const Text('标签中不能包含方括号或分隔符 OR'),
+                    if (suggestions.isNotEmpty)
+                      Wrap(
+                        spacing: 6,
+                        children: [
+                          for (final tag in suggestions)
+                            FilterChip(
+                              label: Text(tag),
+                              selected: selected.contains(tag),
+                              onSelected: (v) => setState(() {
+                                if (v) {
+                                  selected.add(tag);
+                                } else {
+                                  selected.remove(tag);
+                                }
+                              }),
+                            ),
+                        ],
+                      ),
+                    const Divider(),
+                    Text(
+                      '第${active + 1}组已选 · ${selected.length}',
+                      style: theme.textTheme.titleSmall,
+                    ),
+                    if (selected.isEmpty) const Text('空组不计入规则'),
+                    Wrap(
+                      spacing: 6,
+                      children: [
+                        for (final tag in selected)
+                          InputChip(
+                            label: Text(tag),
+                            onDeleted: () =>
+                                setState(() => selected.remove(tag)),
+                          ),
+                      ],
+                    ),
+                    if (must.isNotEmpty || exclusions.isNotEmpty)
+                      Wrap(
+                        spacing: 6,
+                        children: [
+                          for (final t in must)
+                            InputChip(
+                              label: Text('必须 · $t'),
+                              onDeleted: () => setState(() => must.remove(t)),
+                            ),
+                          for (final t in exclusions)
+                            InputChip(
+                              label: Text('排除 · ' + t.substring(1)),
+                              onDeleted: () =>
+                                  setState(() => exclusions.remove(t)),
+                            ),
+                        ],
+                      ),
+                    if (query.terms.isNotEmpty)
+                      Text(query.display, style: theme.textTheme.bodySmall),
+                  ],
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}

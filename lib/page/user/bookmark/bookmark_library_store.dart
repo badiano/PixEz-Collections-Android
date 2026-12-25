@@ -71,7 +71,7 @@ List<String> _suggestionTerms(String term) => [
 ];
 
 List<String> _rankTags(
-  ({List<String> labels, String term, List<String> aliases}) input,
+  ({List<String> labels, String term, List<String> aliases, int limit}) input,
 ) {
   final matches = <String, String>{};
   final aliases = input.aliases.map((name) => name.toLowerCase()).toSet();
@@ -91,7 +91,7 @@ List<String> _rankTags(
     final length = a.length.compareTo(b.length);
     return length == 0 ? a.compareTo(b) : length;
   });
-  return [for (final key in keys.take(8)) matches[key]!];
+  return [for (final key in keys.take(input.limit)) matches[key]!];
 }
 
 /// Local library data belongs to a Pixiv account, independent of cloud sync.
@@ -553,7 +553,11 @@ class BookmarkLibraryStore {
     ];
   }
 
-  Future<List<String>> suggestTags(String input, {String? folderId}) async {
+  Future<List<String>> suggestTags(
+    String input, {
+    String? folderId,
+    int limit = 8,
+  }) async {
     await _refreshRule(folderId);
     final query = input.trim();
     if (query.isEmpty || _pixivIdFromSearch(query, 'artworks') != null)
@@ -586,6 +590,7 @@ class BookmarkLibraryStore {
     );
     if (rows.isEmpty) return [];
     return compute(_rankTags, (
+      limit: limit,
       labels: rows.map((row) => row['tag_labels'] as String).toList(),
       term: term,
       aliases: suggestions
@@ -1518,7 +1523,7 @@ List<int> _matchSmart(
   }
   final links = learnTagLinks(data.rows, data.groups);
   String resolve(String key) => links[key] ?? key;
-  final include = query.terms.map(tagKey).map(resolve).toSet();
+  final include = {for (final term in query.terms) term: resolve(tagKey(term))};
   final must = query.must.map(tagKey).map(resolve).toSet();
   final exclude = query.exclusions
       .map((e) => resolve(tagKey(e.substring(1))))
@@ -1531,9 +1536,7 @@ List<int> _matchSmart(
         .where((key) => key.isNotEmpty)
         .toSet();
     if (!must.every(tags.contains) || exclude.any(tags.contains)) continue;
-    if (query.mode == TagMode.all
-        ? include.every(tags.contains)
-        : include.any(tags.contains))
+    if (query.accepts((term) => tags.contains(include[term])))
       matches.add(row['artwork_id'] as int);
   }
   return matches.toList();
