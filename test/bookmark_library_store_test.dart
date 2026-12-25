@@ -1495,6 +1495,62 @@ void main() {
     },
   );
 
+  test(
+    'unfiled works ignore smart membership but honor manual folders and searches',
+    () async {
+      final db = BookmarkLibraryStore(2101);
+      for (final scope in BookmarkVisibility.values) {
+        await db.prependArtworks(scope, [
+          _artwork(scope == BookmarkVisibility.public ? 1 : 2)
+            ..tags = [Tags(name: '冬景')]
+            ..user.name = '雪人',
+        ]);
+      }
+      final smart = await db.createFolder('冬', rule: TagQuery.parse('冬景'));
+      expect(await db.folderArtworkIds(smart), hasLength(2));
+      final id = await db.createFolder('A');
+      await db.addToFolder(id, [1]);
+      expect(await db.folderArtworkIds(unfiledFolder), [2]);
+      expect(await db.searchArtworkIds('冬景', folderId: unfiledFolder), [2]);
+      expect(await db.searchArtworkIds('1', folderId: unfiledFolder), isEmpty);
+      expect(
+        await db.searchAuthors('雪人', folderId: unfiledFolder),
+        hasLength(1),
+      );
+      await db.removeFromFolder(id, [1]);
+      expect(await db.folderArtworkIds(unfiledFolder), hasLength(2));
+    },
+  );
+  test(
+    'folder order and covers survive history and portable backups',
+    () async {
+      final db = BookmarkLibraryStore(2102);
+      await db.prependArtworks(BookmarkVisibility.public, [
+        _artwork(1)..totalBookmarks = 50,
+        _artwork(2)..pageCount = 99,
+      ]);
+      final id = await db.createFolder('A');
+      await db.addToFolder(id, [2, 1]);
+      expect((await db.folderCovers())[id], 2);
+      await db.setCover(id, 1);
+      await db.setFolderSort(id, FolderSort.popular);
+      expect(await db.folderArtworkIds(id), [1, 2]);
+      await db.setFolderSort(id, FolderSort.pages);
+      expect(await db.folderArtworkIds(id), [2, 1]);
+      await db.reorderWorks(id, [1, 2]);
+      await expectLater(db.reorderWorks(id, [1]), throwsStateError);
+      await db.restoreFolders((await db.history()).first.id);
+      expect(await db.folderSort(id), FolderSort.pages);
+      final data = jsonDecode(await db.exportBackup());
+      final other = BookmarkLibraryStore(2103);
+      await other.importBackup(jsonEncode({...data, 'accountId': 2103}));
+      expect(await other.folderSort(id), FolderSort.pages);
+      expect((await other.folderCovers())[id], 1);
+      await db.removeFromFolder(id, [1]);
+      expect((await db.folderCovers())[id], 2);
+    },
+  );
+
   testWidgets('PixEz library supports range shuffle, search and folders', (
     tester,
   ) async {

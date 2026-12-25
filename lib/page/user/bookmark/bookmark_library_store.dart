@@ -9,6 +9,20 @@ import 'package:sqflite/sqflite.dart';
 
 enum BookmarkVisibility { public, private }
 
+const unfiledFolder = ':unfiled:';
+
+enum FolderSort {
+  original('默认顺序', 'f.rowid'),
+  reverse('默认倒序', 'f.rowid DESC'),
+  saved('收藏顺序', 'MIN(b.position) IS NULL, MIN(b.position), f.rowid'),
+  published('最新发布', 'MAX(b.published_ms) DESC, f.rowid'),
+  popular('收藏数最多', 'MAX(b.likes) DESC, f.rowid'),
+  pages('页数最多', 'MAX(b.pages) DESC, f.rowid');
+
+  const FolderSort(this.label, this.sql);
+  final String label, sql;
+}
+
 enum BookmarkSearchMode { artworks, authors }
 
 typedef BookmarkPageCursor = ({String? nextUrl, bool complete});
@@ -23,6 +37,11 @@ Map<String, Object?> _searchColumns(Illusts artwork) {
     ],
   ].join('\n');
   return {
+    'published_ms': DateTime.tryParse(
+      artwork.createDate,
+    )?.millisecondsSinceEpoch,
+    'likes': artwork.totalBookmarks,
+    'pages': artwork.pageCount,
     'search_text': '${artwork.title}\n$labels'.toLowerCase(),
     'tag_labels': labels,
     'tag_pairs': jsonEncode([
@@ -101,14 +120,30 @@ class BookmarkLibraryStore {
     )
   ''';
 
+  static Future<void> _folderDisplay(Database db) async {
+    for (final table in ['bookmark_folder', 'saved_folder']) {
+      await db.execute('ALTER TABLE $table ADD COLUMN cover_id INTEGER');
+      await db.execute(
+        "ALTER TABLE $table ADD COLUMN sort_name TEXT NOT NULL DEFAULT 'original'",
+      );
+    }
+    for (final field in ['published_ms', 'likes', 'pages']) {
+      await db.execute('ALTER TABLE bookmark_index ADD COLUMN $field INTEGER');
+    }
+    await db.execute(
+      'CREATE INDEX folder_by_work ON bookmark_folder_item(account_id,artwork_id,folder_id)',
+    );
+  }
+
   static Future<Database> _open() async {
     return openDatabase(
       path.join(await getDatabasesPath(), 'bookmark_library.db'),
-      version: 6,
+      version: 7,
       onConfigure: (db) => db.execute('PRAGMA foreign_keys = ON'),
       onUpgrade: (db, oldVersion, _) async {
         if (oldVersion < 6) await db.execute(_createAliases);
         if (oldVersion < 5) await _createHistory(db);
+        if (oldVersion < 7) await _folderDisplay(db);
         if (oldVersion < 4) {
           await db.execute("ALTER TABLE bookmark_folder ADD COLUMN rule TEXT");
           await db.execute(
@@ -188,6 +223,7 @@ class BookmarkLibraryStore {
         ''');
         batch.execute(_createSearchHistory);
         await batch.commit(noResult: true);
+        await _folderDisplay(db);
       },
     );
   }
@@ -440,6 +476,8 @@ class BookmarkLibraryStore {
     final db = await _database;
     final artworkId = _pixivIdFromSearch(query, 'artworks');
     if (artworkId != null) {
+      if (folderId == unfiledFolder)
+        return _artworkIdsMatching(db, folderId, "b.artwork_id=?", [artworkId]);
       final rows = folderId == null
           ? await db.rawQuery(
               '''
@@ -499,7 +537,11 @@ class BookmarkLibraryStore {
       GROUP BY b.author_id
       ORDER BY b.author_name COLLATE NOCASE, b.author_id
       ''',
-      [accountId, ...args, if (folderId != null) folderId],
+      [
+        accountId,
+        ...args,
+        if (folderId != null && folderId != unfiledFolder) folderId,
+      ],
     );
     return [
       for (final row in rows)
@@ -536,7 +578,11 @@ class BookmarkLibraryStore {
         AND b.tag_labels IS NOT NULL AND $match
         ${_searchFolderFilter(folderId)}
       ''',
-      [accountId, ...args, if (folderId != null) folderId],
+      [
+        accountId,
+        ...args,
+        if (folderId != null && folderId != unfiledFolder) folderId,
+      ],
     );
     if (rows.isEmpty) return [];
     return compute(_rankTags, (
@@ -552,7 +598,13 @@ class BookmarkLibraryStore {
     ));
   }
 
-  String _searchFolderFilter(String? folderId) => folderId == null
+  static const _unfiledFilter = '''AND NOT EXISTS (
+    SELECT 1 FROM bookmark_folder_item i JOIN bookmark_folder m USING(account_id,folder_id)
+    WHERE i.account_id=b.account_id AND i.artwork_id=b.artwork_id AND m.rule IS NULL)''';
+
+  String _searchFolderFilter(String? folderId) => folderId == unfiledFolder
+      ? _unfiledFilter
+      : folderId == null
       ? ''
       : '''
         AND EXISTS (
@@ -575,11 +627,11 @@ class BookmarkLibraryStore {
     String match,
     List<Object> terms,
   ) async {
-    final rows = folderId == null
+    final rows = folderId == null || folderId == unfiledFolder
         ? await db.rawQuery(
             '''
             SELECT b.artwork_id FROM bookmark_index b
-            WHERE b.account_id = ? AND b.visibility IN ('public', 'private') AND $match
+            WHERE b.account_id = ? AND b.visibility IN ('public', 'private') AND $match ${_searchFolderFilter(folderId)}
             GROUP BY b.artwork_id
             ORDER BY MIN(b.position), b.artwork_id DESC
           ''',
@@ -636,7 +688,7 @@ class BookmarkLibraryStore {
       final rows = await db.rawQuery(
         '''
         SELECT rowid, artwork_id, artwork_json FROM bookmark_index
-        WHERE account_id = ? AND rowid > ? AND (author_id IS NULL OR tag_pairs IS NULL) AND artwork_json IS NOT NULL
+        WHERE account_id = ? AND rowid > ? AND (author_id IS NULL OR tag_pairs IS NULL OR pages IS NULL) AND artwork_json IS NOT NULL
         ORDER BY rowid LIMIT 512
       ''',
         [accountId, lastRow],
@@ -653,7 +705,7 @@ class BookmarkLibraryStore {
           'bookmark_index',
           columns[index],
           where:
-              'account_id = ? AND rowid = ? AND (author_id IS NULL OR tag_pairs IS NULL) AND artwork_id = ?',
+              'account_id = ? AND rowid = ? AND (author_id IS NULL OR tag_pairs IS NULL OR pages IS NULL) AND artwork_id = ?',
           whereArgs: [accountId, row['rowid'], row['artwork_id']],
         );
       }
@@ -770,7 +822,7 @@ class BookmarkLibraryStore {
         'action': action,
       });
       await txn.rawInsert(
-        '''INSERT INTO saved_folder SELECT ?,folder_id,name,rule,position
+        '''INSERT INTO saved_folder SELECT ?,folder_id,name,rule,position,cover_id,sort_name
         FROM bookmark_folder WHERE account_id=?''',
         [id, accountId],
       );
@@ -822,8 +874,8 @@ class BookmarkLibraryStore {
         await txn.delete(table, where: 'account_id=?', whereArgs: [accountId]);
       }
       await txn.rawInsert(
-        '''INSERT INTO bookmark_folder(account_id,folder_id,name,rule,position)
-        SELECT ?,folder_id,name,rule,position FROM saved_folder WHERE snapshot=?''',
+        '''INSERT INTO bookmark_folder(account_id,folder_id,name,rule,position,cover_id,sort_name)
+        SELECT ?,folder_id,name,rule,position,cover_id,sort_name FROM saved_folder WHERE snapshot=?''',
         [accountId, id],
       );
       await txn.rawInsert(
@@ -1101,15 +1153,125 @@ class BookmarkLibraryStore {
     _fresh[(accountId, id)] = before;
   }
 
+  Future<FolderSort> folderSort(String id) async {
+    final rows = await (await _database).query(
+      'bookmark_folder',
+      columns: ['sort_name'],
+      where: 'account_id=? AND folder_id=?',
+      whereArgs: [accountId, id],
+    );
+    return FolderSort.values
+            .where((v) => v.name == rows.firstOrNull?['sort_name'])
+            .firstOrNull ??
+        FolderSort.original;
+  }
+
+  Future<void> setFolderSort(String id, FolderSort sort) async {
+    if (await (await _database).update(
+          'bookmark_folder',
+          {'sort_name': sort.name},
+          where: 'account_id=? AND folder_id=?',
+          whereArgs: [accountId, id],
+        ) !=
+        1)
+      throw StateError('Unknown folder');
+  }
+
+  Future<void> setCover(String id, int? artwork) async {
+    await _edit('设置封面', (txn) async {
+      if (artwork != null &&
+          (await txn.query(
+            'bookmark_folder_item',
+            where: 'account_id=? AND folder_id=? AND artwork_id=?',
+            whereArgs: [accountId, id, artwork],
+          )).isEmpty)
+        throw StateError('Missing cover');
+      if (await txn.update(
+            'bookmark_folder',
+            {'cover_id': artwork},
+            where: 'account_id=? AND folder_id=?',
+            whereArgs: [accountId, id],
+          ) !=
+          1)
+        throw StateError('Missing folder');
+    });
+  }
+
+  Future<Map<String, int>> folderCovers() async {
+    final rows = await (await _database).rawQuery(
+      '''
+      SELECT f.folder_id, COALESCE(
+        (SELECT i.artwork_id FROM bookmark_folder_item i WHERE i.account_id=f.account_id AND i.folder_id=f.folder_id AND i.artwork_id=f.cover_id),
+        (SELECT i.artwork_id FROM bookmark_folder_item i WHERE i.account_id=f.account_id AND i.folder_id=f.folder_id ORDER BY i.rowid LIMIT 1)
+      ) AS cover FROM bookmark_folder f WHERE f.account_id=?''',
+      [accountId],
+    );
+    return {
+      for (final row in rows)
+        if (row['cover'] != null)
+          row['folder_id'] as String: row['cover'] as int,
+    };
+  }
+
+  Future<void> reorderWorks(String id, List<int> ordered) async {
+    final ids = ordered.toSet();
+    if (ids.length != ordered.length) throw ArgumentError('Duplicates');
+    await _edit('调整作品顺序', (txn) async {
+      final rows = await txn.rawQuery(
+        '''SELECT i.artwork_id FROM bookmark_folder_item i JOIN bookmark_folder f USING(account_id,folder_id)
+        WHERE i.account_id=? AND i.folder_id=? AND f.rule IS NULL''',
+        [accountId, id],
+      );
+      if (ids.isEmpty ||
+          ids.length != rows.length ||
+          rows.any((r) => !ids.contains(r['artwork_id'])))
+        throw StateError('Folder changed');
+      await txn.delete(
+        'bookmark_folder_item',
+        where: 'account_id=? AND folder_id=?',
+        whereArgs: [accountId, id],
+      );
+      final list = ids.toList();
+      for (var i = 0; i < list.length; i += 400) {
+        final batch = txn.batch();
+        for (final work in list.skip(i).take(400)) {
+          batch.rawInsert(
+            'INSERT INTO bookmark_folder_item(account_id,folder_id,artwork_id) VALUES(?,?,?)',
+            [accountId, id, work],
+          );
+        }
+        await batch.commit(noResult: true);
+      }
+      await txn.update(
+        'bookmark_folder',
+        {'sort_name': 'original'},
+        where: 'account_id=? AND folder_id=?',
+        whereArgs: [accountId, id],
+      );
+    });
+  }
+
   Future<List<int>> folderArtworkIds(String folderId) async {
-    await _refreshRule(folderId);
     final db = await _database;
-    final rows = await db.query(
-      'bookmark_folder_item',
-      columns: ['artwork_id'],
-      where: 'account_id = ? AND folder_id = ?',
-      whereArgs: [accountId, folderId],
-      orderBy: 'rowid',
+    if (folderId == unfiledFolder)
+      return _artworkIdsMatching(db, folderId, '1', []);
+    await _refreshRule(folderId);
+    final mode = await folderSort(folderId);
+    if (mode == FolderSort.original || mode == FolderSort.reverse) {
+      final rows = await db.rawQuery(
+        'SELECT f.artwork_id FROM bookmark_folder_item f WHERE f.account_id=? AND f.folder_id=? ORDER BY ${mode.sql}',
+        [accountId, folderId],
+      );
+      return rows.map((row) => row['artwork_id'] as int).toList();
+    }
+    if (mode != FolderSort.saved) await _ensureSearchColumns(db);
+    final rows = await db.rawQuery(
+      '''
+      SELECT f.artwork_id FROM bookmark_folder_item f LEFT JOIN bookmark_index b ON
+      b.account_id=f.account_id AND b.artwork_id=f.artwork_id AND b.visibility IN ('public','private')
+      WHERE f.account_id=? AND f.folder_id=? GROUP BY f.rowid ORDER BY ${mode.sql}
+    ''',
+      [accountId, folderId],
     );
     return rows.map((row) => row['artwork_id'] as int).toList();
   }
@@ -1119,7 +1281,14 @@ class BookmarkLibraryStore {
     return db.transaction((txn) async {
       final folders = await txn.query(
         'bookmark_folder',
-        columns: ['folder_id', 'name', 'rule', 'position'],
+        columns: [
+          'folder_id',
+          'name',
+          'rule',
+          'position',
+          'cover_id',
+          'sort_name',
+        ],
         where: 'account_id = ?',
         whereArgs: [accountId],
         orderBy: 'position, folder_id',
@@ -1159,6 +1328,8 @@ class BookmarkLibraryStore {
             {
               'id': folder['folder_id'],
               'name': folder['name'],
+              if (folder['cover_id'] != null) 'cover': folder['cover_id'],
+              'sort': folder['sort_name'],
               if (folder['rule'] != null) 'rule': folder['rule'],
               'artworkIds': entriesByFolder[folder['folder_id']] ?? <int>[],
             },
@@ -1200,6 +1371,12 @@ class BookmarkLibraryStore {
         throw const FormatException('Invalid folder in backup.');
       }
       final id = folder['id'] as String;
+      if (id == unfiledFolder ||
+          (folder['cover'] != null &&
+              (folder['cover'] is! int || folder['cover'] <= 0)) ||
+          (folder['sort'] != null &&
+              !FolderSort.values.any((v) => v.name == folder['sort'])))
+        throw const FormatException('Invalid folder display');
       final rule = folder['rule'];
       if (rule != null &&
           (rule is! String || TagQuery.parse(rule).terms.isEmpty))
@@ -1257,11 +1434,19 @@ class BookmarkLibraryStore {
         batch.rawInsert(
           '''
           INSERT OR IGNORE INTO bookmark_folder
-            (account_id, folder_id, name, rule, position)
-          SELECT ?, ?, ?, ?, COALESCE(MAX(position) + 1, 0)
+            (account_id, folder_id, name, rule,cover_id,sort_name, position)
+          SELECT ?, ?, ?, ?, ?, ?, COALESCE(MAX(position) + 1, 0)
           FROM bookmark_folder WHERE account_id = ?
         ''',
-          [accountId, id, folder['name'], rule, accountId],
+          [
+            accountId,
+            id,
+            folder['name'],
+            rule,
+            folder['cover'],
+            folder['sort'] ?? 'original',
+            accountId,
+          ],
         );
         for (final artworkId in _backupIds(folder['artworkIds'])) {
           batch.insert('bookmark_folder_item', {
