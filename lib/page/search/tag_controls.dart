@@ -1,3 +1,4 @@
+import 'package:pixez/er/prefer.dart';
 import 'dart:async';
 import 'package:pixez/main.dart' show accountStore;
 import 'package:pixez/page/user/bookmark/bookmark_library_store.dart';
@@ -255,6 +256,12 @@ class _CombineTagsState extends State<_CombineTags> {
               ],
             ),
             const SizedBox(height: 8),
+            SavedTagBar(
+              viewer: accountStore.now?.userId,
+              local: widget.local,
+              rule: rule,
+              apply: (value) => Navigator.pop(context, value),
+            ),
             const Text('多个标签用空格分开。相同含义的标签会自动合并。'),
             for (final (i, name) in ['包含任意一个', '必须全部包含', '排除这些标签'].indexed) ...[
               const SizedBox(height: 16),
@@ -352,7 +359,19 @@ class _TagGroupsState extends State<_TagGroups> {
   @override
   void initState() {
     super.initState();
-    final rule = widget.initial;
+    loadRule(widget.initial);
+  }
+
+  void loadRule(TagQuery rule) {
+    active = 0;
+    mode = TagMode.any;
+    groups.clear();
+    must
+      ..clear()
+      ..addAll(rule.must);
+    exclusions
+      ..clear()
+      ..addAll(rule.exclusions);
     if (rule.groups.isNotEmpty) {
       groups.addAll(rule.groups.map((g) => g.toList()));
     } else if (rule.mode == TagMode.all && rule.terms.length > 1) {
@@ -473,6 +492,20 @@ class _TagGroupsState extends State<_TagGroups> {
                     vertical: 8,
                   ),
                   children: [
+                    SavedTagBar(
+                      viewer:
+                          widget.library?.accountId.toString() ??
+                          accountStore.now?.userId,
+                      rule: query,
+                      local: widget.local,
+                      editing: true,
+                      apply: (rule) {
+                        input.clear();
+                        suggest('');
+                        if (scroll.hasClients) scroll.jumpTo(0);
+                        setState(() => loadRule(rule));
+                      },
+                    ),
                     if (groups.length > 1) ...[
                       const Text('组间关系 · 每组内匹配任一标签'),
                       TagModePicker(
@@ -612,6 +645,148 @@ class _TagGroupsState extends State<_TagGroups> {
           ),
         ),
       ),
+    );
+  }
+}
+
+class SavedTagBar extends StatefulWidget {
+  const SavedTagBar({
+    super.key,
+    required this.viewer,
+    required this.local,
+    required this.rule,
+    required this.apply,
+    this.editing = false,
+  });
+  final String? viewer;
+  final bool local, editing;
+  final TagQuery rule;
+  final ValueChanged<TagQuery> apply;
+  @override
+  State<SavedTagBar> createState() => _SavedTagBarState();
+}
+
+class _SavedTagBarState extends State<SavedTagBar> {
+  String get storage =>
+      'tag_presets_${widget.viewer}_${widget.local ? 'local' : 'online'}';
+  bool busy = false;
+  String? error;
+  List<String> get saved => Prefer.getStringList(storage) ?? const [];
+
+  Future<void> toggle(String text) async {
+    if (busy) return;
+    final key = storage;
+    final items = [...saved];
+    if (!items.remove(text)) items.insert(0, text);
+    setState(() {
+      busy = true;
+      error = null;
+    });
+    try {
+      final prefs = await Prefer.getInstance();
+      if (!await prefs.setStringList(key, items)) throw StateError('save');
+    } catch (_) {
+      error = '保存失败，请重试';
+    } finally {
+      if (mounted) setState(() => busy = false);
+    }
+  }
+
+  Future<void> choose() async {
+    FocusScope.of(context).unfocus();
+    final key = storage;
+    final items = saved;
+    final result = await showModalBottomSheet<String>(
+      context: context,
+      showDragHandle: true,
+      builder: (context) => SafeArea(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            ListTile(
+              title: const Text('常用条件'),
+              subtitle: Text(
+                widget.editing ? '点选替换当前分组，可继续修改' : '点选后直接应用到当前范围',
+              ),
+            ),
+            Flexible(
+              child: ListView.builder(
+                shrinkWrap: true,
+                itemCount: items.length,
+                itemBuilder: (context, i) => ListTile(
+                  leading: const Icon(Icons.bookmark_outline),
+                  title: Text(items[i]),
+                  onTap: () => Navigator.pop(context, items[i]),
+                  trailing: IconButton(
+                    tooltip: '移除常用条件',
+                    icon: const Icon(Icons.delete_outline),
+                    onPressed: () async {
+                      final remove = await showDialog<bool>(
+                        context: context,
+                        builder: (c) => AlertDialog(
+                          title: const Text('移除常用条件？'),
+                          content: SingleChildScrollView(child: Text(items[i])),
+                          actions: [
+                            TextButton(
+                              onPressed: () => Navigator.pop(c),
+                              child: const Text('取消'),
+                            ),
+                            TextButton(
+                              onPressed: () => Navigator.pop(c, true),
+                              child: const Text('移除'),
+                            ),
+                          ],
+                        ),
+                      );
+                      if (!mounted ||
+                          !context.mounted ||
+                          remove != true ||
+                          key != storage)
+                        return;
+                      Navigator.pop(context);
+                      if (saved.contains(items[i])) await toggle(items[i]);
+                    },
+                  ),
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+    if (mounted && key == storage && result != null)
+      widget.apply(TagQuery.parse(result));
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (widget.viewer?.isNotEmpty != true) return const SizedBox.shrink();
+    final text = widget.rule.display;
+    final items = saved;
+    final stored = items.contains(text);
+    return Wrap(
+      spacing: 4,
+      children: [
+        TextButton.icon(
+          onPressed: busy || widget.rule.terms.isEmpty || stored
+              ? null
+              : () => toggle(text),
+          icon: Icon(
+            stored ? Icons.bookmark : Icons.bookmark_add_outlined,
+            size: 18,
+          ),
+          label: Text(stored ? '已保存' : '保存条件'),
+        ),
+        TextButton(
+          onPressed: busy || items.isEmpty ? null : choose,
+          child: Text('常用条件 (${items.length})'),
+        ),
+        if (error != null)
+          Text(
+            error!,
+            style: TextStyle(color: Theme.of(context).colorScheme.error),
+          ),
+      ],
     );
   }
 }

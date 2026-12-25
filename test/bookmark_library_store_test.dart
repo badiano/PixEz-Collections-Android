@@ -721,6 +721,99 @@ void main() {
     });
   });
 
+  test(
+    'unseen works take priority over repeated topics even for a single author',
+    () {
+      final memory = FeedMemory(2500)..remember([1]);
+      final profile = HomeInterests(topics: TagQuery.parse('gbc'))
+        ..memory = memory;
+      final works = [
+        for (var i = 1; i <= 14; i++)
+          _artwork(i)
+            ..isBookmarked = false
+            ..tags = [Tags(name: i == 1 ? 'gbc' : '夜景')],
+      ];
+      works.first.user.id = 432;
+      expect(profile.rank(works, {}, 13).map((w) => w.id), isNot(contains(1)));
+      expect(profile.rank(works, {}, 14).last.id, 1);
+      memory.fresh = true;
+      expect(profile.rank(works, {}, 14), hasLength(13));
+    },
+  );
+
+  test(
+    'tag suggestions count unique works within scope and honor exact matches',
+    () async {
+      final store = BookmarkLibraryStore(2501);
+      final works = [
+        for (var i = 1; i <= 7; i++)
+          _artwork(i)
+            ..tags = [
+              Tags(
+                name: i == 1
+                    ? '星'
+                    : i < 4
+                    ? '星空'
+                    : '星空摄影',
+              ),
+            ],
+      ];
+      await store.prependArtworks(BookmarkVisibility.public, works);
+      await store.prependArtworks(BookmarkVisibility.private, [
+        works[1],
+        works[2],
+      ]);
+      expect(await store.suggestTags('星'), ['星', '星空摄影', '星空']);
+      final id = await store.createFolder('测试');
+      await store.addToFolder(id, [2, 3, 4]);
+      expect(await store.suggestTags('星', folderId: id), ['星空', '星空摄影']);
+    },
+  );
+
+  testWidgets('saved rules are scoped, restorable and removable', (
+    tester,
+  ) async {
+    const word = '[星 OR 月] AND [夜] +海 -雨';
+    String? applied;
+    Future<void> show(String viewer, bool local) async {
+      await tester.pumpWidget(
+        _navigationApp(
+          pixez_ui.Scaffold(
+            body: SavedTagBar(
+              viewer: viewer,
+              local: local,
+              rule: TagQuery.parse(word),
+              apply: (v) => applied = v.display,
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+    }
+
+    await show('2501', true);
+    await tester.tap(find.text('保存条件'));
+    await tester.pumpAndSettle();
+    expect(find.text('已保存'), findsOneWidget);
+    await show('2501', false);
+    expect(find.text('常用条件 (0)'), findsOneWidget);
+    await show('2502', true);
+    expect(find.text('常用条件 (0)'), findsOneWidget);
+    await show('2501', true);
+    await tester.tap(find.text('常用条件 (1)'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text(word));
+    await tester.pumpAndSettle();
+    expect(applied, word);
+    await tester.tap(find.text('常用条件 (1)'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('移除常用条件'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('移除'));
+    await tester.pumpAndSettle();
+    expect(find.text('常用条件 (0)'), findsOneWidget);
+  });
+
   test('group rules round trip and keep alternatives together', () async {
     final store = BookmarkLibraryStore(22801);
     final works = [

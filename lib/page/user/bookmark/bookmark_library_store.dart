@@ -71,23 +71,34 @@ List<String> _suggestionTerms(String term) => [
 ];
 
 List<String> _rankTags(
-  ({List<String> labels, String term, List<String> aliases, int limit}) input,
+  ({List<(int, String)> labels, String term, List<String> aliases, int limit})
+  input,
 ) {
   final matches = <String, String>{};
   final aliases = input.aliases.map((name) => name.toLowerCase()).toSet();
   if (aliases.contains('girlsbandcry')) aliases.add('girls band cry');
-  for (final labelList in input.labels) {
+  final counts = <String, int>{};
+  final last = <String, int>{};
+  for (final (id, labelList) in input.labels) {
     for (final rawLabel in labelList.split('\n')) {
       final label = rawLabel.trim();
       final key = label.toLowerCase();
-      if (aliases.any(key.contains)) matches.putIfAbsent(key, () => label);
+      if (!aliases.any(key.contains) || last[key] == id) continue;
+      last[key] = id;
+      matches.putIfAbsent(key, () => label);
+      counts[key] = (counts[key] ?? 0) + 1;
     }
   }
   final keys = matches.keys.toList();
   keys.sort((a, b) {
+    if (a == b) return 0;
+    if (a == input.term) return -1;
+    if (b == input.term) return 1;
     final aPrefix = a.startsWith(input.term);
     final bPrefix = b.startsWith(input.term);
     if (aPrefix != bPrefix) return aPrefix ? -1 : 1;
+    final frequency = counts[b]!.compareTo(counts[a]!);
+    if (frequency != 0) return frequency;
     final length = a.length.compareTo(b.length);
     return length == 0 ? a.compareTo(b) : length;
   });
@@ -581,11 +592,12 @@ class BookmarkLibraryStore {
     await _ensureSearchColumns(db);
     final rows = await db.rawQuery(
       '''
-      SELECT DISTINCT b.tag_labels
+      SELECT b.artwork_id,b.tag_labels
       FROM bookmark_index b
       WHERE b.account_id = ? AND b.visibility IN ('public', 'private')
         AND b.tag_labels IS NOT NULL AND $match
         ${_searchFolderFilter(folderId)}
+        ORDER BY b.artwork_id
       ''',
       [
         accountId,
@@ -596,7 +608,9 @@ class BookmarkLibraryStore {
     if (rows.isEmpty) return [];
     return compute(_rankTags, (
       limit: limit,
-      labels: rows.map((row) => row['tag_labels'] as String).toList(),
+      labels: rows
+          .map((row) => (row['artwork_id'] as int, row['tag_labels'] as String))
+          .toList(),
       term: term,
       aliases: suggestions
           .expand(

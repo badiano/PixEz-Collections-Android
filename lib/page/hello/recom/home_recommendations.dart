@@ -288,18 +288,24 @@ class HomeInterests {
           (
             work: work,
             score: _score(work),
+            repeat:
+                memory?.seen.containsKey(work.id) == true ||
+                _viewed.contains(work.id),
             labels: _workKeys(work).where(specific).toSet(),
           ),
     ];
     final result = <Illusts>[];
     final counts = <int, int>{};
     final recentTopics = <Set<String>>[];
+    var unseen = pool.where((item) => !item.repeat).length;
     while (pool.isNotEmpty && result.length < limit) {
       var best = 0;
       var high = double.negativeInfinity;
       final interval = memory?.style.interval ?? FeedStyle.balanced.interval;
       final explore = (result.length + 1) % interval == 0;
       for (final (index, item) in pool.indexed) {
+        // Never displace a new work with a high-affinity repeat.
+        if (unseen > 0 && item.repeat) continue;
         final author = item.work.user.id;
         final recent = result.lastOrNull?.user.id == author;
         final overlap = recentTopics
@@ -320,6 +326,7 @@ class HomeInterests {
         }
       }
       final pick = pool.removeAt(best);
+      if (!pick.repeat) unseen--;
       recentTopics.add(pick.labels);
       if (recentTopics.length > 3) recentTopics.removeAt(0);
       final work = pick.work;
