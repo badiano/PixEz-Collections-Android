@@ -814,6 +814,63 @@ void main() {
     expect(find.text('常用条件 (0)'), findsOneWidget);
   });
 
+  test(
+    'discovery merges aliases, avoids duplicate smart rules and prioritizes rare tags',
+    () async {
+      final db = BookmarkLibraryStore(2601);
+      final seed = _artwork(1)
+        ..tags = [Tags(name: 'GBC'), Tags(name: '蓝天'), Tags(name: '漫画')];
+      await db.prependArtworks(BookmarkVisibility.public, [
+        seed,
+        _artwork(2)..tags = [Tags(name: 'ガルクラ')],
+        _artwork(3)..tags = [Tags(name: '漫画')],
+        for (int i = 4; i < 9; i++) _artwork(i)..tags = [Tags(name: '蓝天')],
+      ]);
+      await db.prependArtworks(BookmarkVisibility.private, [
+        seed,
+        _artwork(9)..tags = [Tags(name: 'GirlsBandCry'), Tags(name: '蓝天')],
+      ]);
+      final d = await db.discover();
+      expect(d.folders.map((f) => f.count), [7, 3]);
+      final ids = (await db.discover(source: 1)).similar;
+      expect(ids.take(2), [9, 2]);
+      expect(ids, hasLength(7));
+      expect(ids, isNot(contains(1)));
+      expect(ids, isNot(contains(3)));
+      expect((await db.discover(source: 999)).similar, isEmpty);
+      await db.createFolder('乐队', rule: TagQuery.parse('gbc'));
+      expect((await db.discover()).folders.single.tag, '蓝天');
+      expect((await BookmarkLibraryStore(2602).discover()).folders, isEmpty);
+    },
+  );
+
+  test(
+    'local snapshots rotate, deduplicate writes, and merge without replacing newer folders',
+    () async {
+      final db = BookmarkLibraryStore(2610);
+      await db.saveSnapshot();
+      expect(await db.snapshots(), isEmpty);
+      final id = await db.createFolder('test');
+      for (var i = 1; i <= 9; i++) {
+        await db.addToFolder(id, [i]);
+        await db.saveSnapshot();
+      }
+      final times = await db.snapshots();
+      expect(times, hasLength(7));
+      await Future.wait([db.saveSnapshot(), db.saveSnapshot()]);
+      expect(await db.snapshots(), times);
+      final copy = await db.readSnapshot(times.last);
+      expect((jsonDecode(copy)['folders'][0]['artworkIds'] as List), [1, 2, 3]);
+      final other = BookmarkLibraryStore(2611);
+      expect(await other.snapshots(), isEmpty);
+      expect(() => other.previewBackup(copy), throwsFormatException);
+      await db.removeFromFolder(id, [1]);
+      await db.addToFolder(id, [12]);
+      await db.importBackup(copy);
+      expect(await db.folderArtworkIds(id), containsAll([1, 9, 12]));
+    },
+  );
+
   test('group rules round trip and keep alternatives together', () async {
     final store = BookmarkLibraryStore(22801);
     final works = [
@@ -1886,6 +1943,58 @@ void main() {
     });
     expect(find.byType(WaterfallFlow), findsOneWidget);
     expect(tester.takeException(), isNull);
+
+    await tester.tap(find.byTooltip('多选'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 500));
+    await tester.tap(find.byType(pixez_ui.Checkbox).first);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 500));
+    await tester.runAsync(() async {
+      await tester.tap(find.text('找相似'));
+      await _waitFor(tester, find.text('相似收藏 · 1'));
+      await tester.pump(const Duration(milliseconds: 600));
+      await tester.pump();
+      await _waitFor(tester, find.byType(IllustCard));
+    });
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 500));
+    expect(find.byType(IllustCard), findsOneWidget);
+    await tester.binding.handlePopRoute();
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 500));
+    await tester.tap(find.byTooltip('退出多选'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 500));
+    await tester.runAsync(() async {
+      for (
+        var n = 0;
+        n < 100 &&
+            find.byType(pixez_ui.LinearProgressIndicator).evaluate().isNotEmpty;
+        n++
+      ) {
+        await Future<void>.delayed(const Duration(milliseconds: 20));
+        await tester.pump();
+      }
+    });
+    await tester.tap(find.byTooltip('更多').first);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 500));
+    await tester.runAsync(() async {
+      await tester.tap(find.text('自动备份'));
+      await _waitFor(tester, find.text('查看与合并'));
+    });
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 500));
+    await tester.runAsync(() async {
+      await tester.tap(find.text('查看与合并').first);
+      await _waitFor(tester, find.text('合并备份？'));
+    });
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 500));
+    await tester.tap(find.text('取消'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 500));
 
     await tester.runAsync(() async {
       final a = await store.createFolder('Alpha');

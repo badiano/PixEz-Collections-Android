@@ -1,3 +1,5 @@
+import 'dart:io';
+import 'dart:async';
 import 'dart:convert';
 import 'dart:math';
 
@@ -457,6 +459,7 @@ class BookmarkLibraryStore {
       'groups_json': jsonEncode(checked),
     }, conflictAlgorithm: ConflictAlgorithm.replace);
     _changed();
+    scheduleBackup();
   }
 
   static (int, int, Future<TagLexicon>)? _dictionary;
@@ -863,6 +866,7 @@ class BookmarkLibraryStore {
         [accountId, accountId],
       );
     });
+    scheduleBackup();
   }
 
   Future<List<({int id, DateTime time, String action, int folders, int items})>>
@@ -1162,6 +1166,17 @@ class BookmarkLibraryStore {
 
   // Only held while editing. Learn aliases across the whole account, even
   // when the preview is restricted to one folder.
+  Future<Discovery> discover({int? source}) async {
+    final db = await _database;
+    await _ensureSearchColumns(db);
+    return compute(_discover, (
+      source: source,
+      rows: await _tagRows(db),
+      aliases: await customAliases(),
+      rules: (await smartRules()).values.toList(),
+    ));
+  }
+
   Future<TagPreviewIndex> previewIndex({String? folderId}) async {
     final db = await _database;
     await _ensureSearchColumns(db);
@@ -1321,6 +1336,92 @@ class BookmarkLibraryStore {
       [accountId, folderId],
     );
     return rows.map((row) => row['artwork_id'] as int).toList();
+  }
+
+  static final _timers = <int, Timer>{};
+  static final _writes = <int, Future<void>>{};
+  static final _failed = <int>{};
+  bool get backupFailed => _failed.contains(accountId);
+
+  void scheduleBackup() {
+    if (!Platform.isAndroid) return;
+    _timers.remove(accountId)?.cancel();
+    _timers[accountId] = Timer(const Duration(seconds: 2), () async {
+      _timers.remove(accountId);
+      try {
+        await saveSnapshot();
+      } catch (_) {
+        _failed.add(accountId);
+      }
+    });
+  }
+
+  Future<Directory> _backupDir() async => Directory(
+    path.join(await getDatabasesPath(), 'collections_backup', '$accountId'),
+  );
+  Future<List<int>> snapshots() async {
+    final dir = await _backupDir();
+    if (!await dir.exists()) return [];
+    final times = <int>[];
+    await for (final f in dir.list(followLinks: false)) {
+      if (f is! File ||
+          !RegExp(r'^\d{16,17}\.json$').hasMatch(path.basename(f.path)))
+        continue;
+      times.add(int.parse(path.basenameWithoutExtension(f.path)));
+    }
+    return times..sort((a, b) => b.compareTo(a));
+  }
+
+  Future<String> readSnapshot(int time) async {
+    final file = File(path.join((await _backupDir()).path, '$time.json'));
+    final contents = await file.readAsString();
+    previewBackup(contents);
+    return contents;
+  }
+
+  Future<void> saveSnapshot() async {
+    final previous = _writes[accountId] ?? Future<void>.value();
+    final task = previous
+        .catchError((Object _) {})
+        .then((_) => _saveSnapshot());
+    _writes[accountId] = task;
+    try {
+      await task;
+      _failed.remove(accountId);
+    } finally {
+      if (identical(task, _writes[accountId])) _writes.remove(accountId);
+    }
+  }
+
+  Future<void> _saveSnapshot() async {
+    final contents = await exportBackup();
+    final info = previewBackup(contents);
+    if (info.manual + info.smart + info.public + info.private == 0 &&
+        (await customAliases()).isEmpty)
+      return;
+    final dir = await _backupDir();
+    await dir.create(recursive: true);
+    final times = await snapshots();
+    if (times.isNotEmpty) {
+      try {
+        if (await readSnapshot(times.first) == contents) return;
+      } on FormatException {
+        /* keep the last good file */
+      }
+    }
+    final stamp = max(
+      DateTime.now().microsecondsSinceEpoch,
+      (times.firstOrNull ?? 0) + 1,
+    );
+    final target = path.join(dir.path, '$stamp.json');
+    final temp = File(path.join(dir.path, 'pending.tmp'));
+    await temp.writeAsString(contents, flush: true);
+    if (await temp.readAsString() != contents)
+      throw StateError('Backup verification failed');
+    await temp.rename(target);
+    for (final old in times.skip(6)) {
+      await File(path.join(dir.path, '$old.json')).delete();
+    }
   }
 
   Future<String> exportBackup() async {
@@ -1708,4 +1809,89 @@ TagPreviewIndex _buildPreview(
     }
   }
   return TagPreviewIndex._(ids, byTag, lexicon, data.scope);
+}
+
+typedef Discovery = ({
+  List<({String tag, int count})> folders,
+  List<int> similar,
+});
+
+Discovery _discover(
+  ({
+    int? source,
+    List<Map<String, Object?>> rows,
+    List<List<String>> aliases,
+    List<String> rules,
+  })
+  input,
+) {
+  final lex = TagLexicon(learnTagLinks(input.rows, input.aliases));
+  final generic = {
+    'r-18',
+    'r-18g',
+    'オリジナル',
+    'original',
+    'イラスト',
+    '漫画',
+    'illustration',
+    '原创',
+    'ai生成',
+    'ai_generated',
+  }.map(lex.resolve).toSet();
+  final existing = <String>{};
+  for (final rule in input.rules) {
+    final q = TagQuery.parse(rule);
+    if (q.terms.length == 1 && q.must.isEmpty && q.exclusions.isEmpty)
+      existing.add(lex.resolve(q.terms.single));
+  }
+  final names = <String, String>{};
+  final byWork = <int, Set<String>>{};
+  final cache = <String, String>{};
+  final count = <String, int>{};
+  final invalid = RegExp(r'[\[\]\r\n]| OR ');
+  for (final row in input.rows) {
+    final tags = byWork.putIfAbsent(row['artwork_id'] as int, () => <String>{});
+    for (final raw in (row['tag_labels'] as String).split('\n')) {
+      final label = raw.trim();
+      final key = cache.putIfAbsent(label, () => lex.resolve(label));
+      if (key.isEmpty || generic.contains(key)) continue;
+      if (!invalid.hasMatch(label)) names.putIfAbsent(key, () => label);
+      if (tags.add(key)) count[key] = (count[key] ?? 0) + 1;
+    }
+  }
+  if (input.source == null) {
+    final keys =
+        names.keys
+            .where((k) => count[k]! >= 2 && !existing.contains(k))
+            .toList()
+          ..sort((a, b) {
+            final d = count[b]!.compareTo(count[a]!);
+            return d != 0 ? d : names[a]!.compareTo(names[b]!);
+          });
+    return (
+      folders: [
+        for (final k in keys.take(12)) (tag: names[k]!, count: count[k]!),
+      ],
+      similar: <int>[],
+    );
+  }
+  final seed = byWork[input.source] ?? <String>{};
+  final weights = {
+    for (final k in seed) k: 1 + log((byWork.length + 1) / (count[k]! + 1)),
+  };
+  final scores = <int, double>{};
+  for (final e in byWork.entries) {
+    if (e.key == input.source || e.value.isEmpty) continue;
+    double score = 0;
+    for (final t in e.value) {
+      score += weights[t] ?? 0;
+    }
+    if (score > 0) scores[e.key] = score / sqrt(e.value.length + 2);
+  }
+  final ids = scores.keys.toList()
+    ..sort((a, b) {
+      final d = scores[b]!.compareTo(scores[a]!);
+      return d == 0 ? b.compareTo(a) : d;
+    });
+  return (folders: <({String tag, int count})>[], similar: ids);
 }

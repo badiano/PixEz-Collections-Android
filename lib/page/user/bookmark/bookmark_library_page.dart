@@ -26,7 +26,7 @@ import 'package:waterfall_flow/waterfall_flow.dart';
 import 'bookmark_indexer.dart';
 import 'bookmark_library_store.dart';
 
-enum _LibraryAction { export, restore, history, rescan }
+enum _LibraryAction { snapshots, export, restore, history, rescan }
 
 enum _FolderAction { open, create, smart, reorder, rename, apply, delete }
 
@@ -36,6 +36,7 @@ class BookmarkLibraryPage extends StatefulWidget {
     required this.accountId,
     required this.visibility,
   }) : _searchOnly = false,
+       _similarSource = null,
        _searchFolder = null,
        _searchAuthor = null;
 
@@ -44,13 +45,16 @@ class BookmarkLibraryPage extends StatefulWidget {
     required this.visibility,
     required BookmarkFolder? folder,
     BookmarkAuthor? author,
-  }) : _searchOnly = true,
+    int? source,
+  }) : _similarSource = source,
+       _searchOnly = true,
        _searchFolder = folder,
        _searchAuthor = author;
 
   final int accountId;
   final BookmarkVisibility visibility;
   final bool _searchOnly;
+  final int? _similarSource;
   final BookmarkFolder? _searchFolder;
   final BookmarkAuthor? _searchAuthor;
 
@@ -119,7 +123,7 @@ class _BookmarkLibraryPageState extends State<BookmarkLibraryPage> {
     if (widget._searchOnly) {
       _folder = widget._searchFolder?.id;
       _folderName = widget._searchFolder?.name;
-      if (widget._searchAuthor == null) {
+      if (widget._searchAuthor == null && widget._similarSource == null) {
         unawaited(_loadSearchHistory());
       } else {
         unawaited(_runSearch());
@@ -251,7 +255,8 @@ class _BookmarkLibraryPageState extends State<BookmarkLibraryPage> {
     _searchTimer?.cancel();
     final query = _searchQuery;
     final author = widget._searchAuthor;
-    if (author == null && query.isEmpty) return;
+    final source = widget._similarSource;
+    if (source == null && author == null && query.isEmpty) return;
     if (remember) unawaited(_rememberSearch());
     final request = ++_orderRequest;
     final folder = _searchScope;
@@ -269,7 +274,9 @@ class _BookmarkLibraryPageState extends State<BookmarkLibraryPage> {
         });
         return;
       }
-      final ids = author == null
+      final ids = source != null
+          ? (await _library.discover(source: source)).similar
+          : author == null
           ? await _library.searchArtworkIds(query, folderId: folder)
           : await _library.authorArtworkIds(author.id, folderId: folder);
       if (!mounted || request != _orderRequest) return;
@@ -373,6 +380,7 @@ class _BookmarkLibraryPageState extends State<BookmarkLibraryPage> {
     } catch (_) {
       if (mounted) setState(() => _message = '同步最新收藏失败，可以重试。');
     } finally {
+      _library.scheduleBackup();
       if (mounted) setState(() => _syncing = false);
     }
   }
@@ -389,7 +397,10 @@ class _BookmarkLibraryPageState extends State<BookmarkLibraryPage> {
   }
 
   void _toggleShuffle() {
-    if (widget._searchOnly && widget._searchAuthor == null && !_shuffled) {
+    if (widget._searchOnly &&
+        widget._similarSource == null &&
+        widget._searchAuthor == null &&
+        !_shuffled) {
       unawaited(_rememberSearch());
       FocusScope.of(context).unfocus();
     }
@@ -597,12 +608,68 @@ class _BookmarkLibraryPageState extends State<BookmarkLibraryPage> {
     }
   }
 
-  Future<void> _backup(bool restore) async {
+  Future<void> _snapshots() async {
+    try {
+      bool failed = false;
+      try {
+        await _library.saveSnapshot();
+      } catch (_) {
+        failed = true;
+      }
+      final times = await _library.snapshots();
+      if (!mounted) return;
+      final selected = await showModalBottomSheet<int>(
+        context: context,
+        showDragHandle: true,
+        builder: (ctx) => SafeArea(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              ListTile(
+                title: const Text('自动备份'),
+                subtitle: Text(
+                  '本机保留最近 7 份不同的收藏夹、词典和索引快照。卸载会清除，请另行导出备份。' +
+                      (failed ? '\n最新快照保存失败。' : ''),
+                ),
+              ),
+              if (times.isEmpty) const ListTile(title: Text('暂无可恢复的快照')),
+              Flexible(
+                child: ListView.builder(
+                  shrinkWrap: true,
+                  itemCount: times.length,
+                  itemBuilder: (_, i) => ListTile(
+                    leading: const Icon(Icons.restore),
+                    title: Text(
+                      DateTime.fromMicrosecondsSinceEpoch(
+                        times[i],
+                      ).toString().split('.').first,
+                    ),
+                    trailing: const Text('查看与合并'),
+                    onTap: () => Navigator.pop(ctx, times[i]),
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+      );
+      if (selected != null && mounted) await _backup(true, snapshot: selected);
+    } catch (_) {
+      if (mounted) setState(() => _message = '自动备份读取失败。');
+    }
+  }
+
+  Future<void> _backup(bool restore, {int? snapshot}) async {
     try {
       if (restore) {
-        final bytes = await SAFPlugin.openFile();
-        if (bytes == null) return;
-        final contents = utf8.decode(bytes);
+        final String contents;
+        if (snapshot != null) {
+          contents = await _library.readSnapshot(snapshot);
+        } else {
+          final bytes = await SAFPlugin.openFile();
+          if (bytes == null) return;
+          contents = utf8.decode(bytes);
+        }
         final summary = _library.previewBackup(contents);
         if (!await _confirmChange(
           '合并备份？',
@@ -666,6 +733,7 @@ class _BookmarkLibraryPageState extends State<BookmarkLibraryPage> {
     } catch (_) {
       if (mounted) setState(() => _message = '读取收藏失败，可从上次进度重试。');
     } finally {
+      _library.scheduleBackup();
       if (mounted) {
         try {
           await _loadOrder(
@@ -1238,12 +1306,15 @@ class _BookmarkLibraryPageState extends State<BookmarkLibraryPage> {
   @override
   Widget build(BuildContext context) {
     final end = min(_start + _pageSize, _ids.length);
-    final search = widget._searchOnly;
+    final similar = widget._similarSource != null;
+    final search = widget._searchOnly && !similar;
     final author = widget._searchAuthor;
     return Scaffold(
       appBar: AppBar(
         elevation: 0,
-        title: author != null
+        title: similar
+            ? Text('相似收藏 · ${_ids.length}')
+            : author != null
             ? Text(author.name.isEmpty ? '@${author.account}' : author.name)
             : search
             ? TextField(
@@ -1265,7 +1336,13 @@ class _BookmarkLibraryPageState extends State<BookmarkLibraryPage> {
               )
             : Text(_folderName ?? '收藏整理'),
         actions: [
-          if (author != null)
+          if (similar)
+            IconButton(
+              tooltip: _shuffled ? '恢复相似度排序' : '打乱结果',
+              icon: Icon(_shuffled ? Icons.undo : Icons.shuffle),
+              onPressed: _ids.length > 1 ? _toggleShuffle : null,
+            )
+          else if (author != null)
             IconButton(
               tooltip: '作者主页',
               onPressed: () => _openAuthor(author),
@@ -1326,6 +1403,8 @@ class _BookmarkLibraryPageState extends State<BookmarkLibraryPage> {
                     unawaited(_backup(false));
                   case _LibraryAction.restore:
                     unawaited(_backup(true));
+                  case _LibraryAction.snapshots:
+                    unawaited(_snapshots());
                   case _LibraryAction.history:
                     unawaited(_showHistory());
                   case _LibraryAction.rescan:
@@ -1344,6 +1423,11 @@ class _BookmarkLibraryPageState extends State<BookmarkLibraryPage> {
                     enabled: !_indexing && !_syncing,
                     child: Text(_refreshPending ? '继续完整重扫' : '完整重扫收藏'),
                   ),
+                PopupMenuItem(
+                  value: _LibraryAction.snapshots,
+                  enabled: !_indexing && !_syncing,
+                  child: Text(_library.backupFailed ? '自动备份 · 上次失败' : '自动备份'),
+                ),
                 PopupMenuItem(
                   value: _LibraryAction.export,
                   enabled: !_indexing && !_syncing,
@@ -1400,7 +1484,7 @@ class _BookmarkLibraryPageState extends State<BookmarkLibraryPage> {
                 _scheduleSearch(_searchInput.text);
               },
             ),
-          if (search) _buildSearchStatus() else _buildActions(),
+          if (search) _buildSearchStatus() else if (!similar) _buildActions(),
           if (_tagSuggestions.isNotEmpty) _buildTagSuggestions(),
           if (_indexing || _syncing || _searching || _grouping)
             const LinearProgressIndicator(),
@@ -1566,6 +1650,8 @@ class _BookmarkLibraryPageState extends State<BookmarkLibraryPage> {
 
   String? _searchInputMessage() {
     if (!widget._searchOnly) return null;
+    if (widget._similarSource != null && _ids.isEmpty && _message == null)
+      return '暂无共享相关标签的作品，可先补齐旧收藏';
     if (_message != null) return '';
     return _ids.isEmpty ? '已索引的收藏中没有匹配结果' : '找到的作品暂时无法显示';
   }
@@ -1669,6 +1755,24 @@ class _BookmarkLibraryPageState extends State<BookmarkLibraryPage> {
                       : () => _chooseFolder(addIds: _selection.toList()),
                   child: const Text('加入收藏夹'),
                 ),
+                if (_selection.length == 1)
+                  TextButton.icon(
+                    icon: const Icon(Icons.manage_search, size: 18),
+                    label: const Text('找相似'),
+                    onPressed: () {
+                      final source = _selection.single;
+                      Navigator.of(context).push<void>(
+                        MaterialPageRoute(
+                          builder: (_) => BookmarkLibraryPage._search(
+                            accountId: widget.accountId,
+                            visibility: widget.visibility,
+                            folder: null,
+                            source: source,
+                          ),
+                        ),
+                      );
+                    },
+                  ),
                 if (_realFolder && _selection.length == 1)
                   TextButton.icon(
                     icon: const Icon(Icons.image_outlined, size: 18),
@@ -1793,7 +1897,10 @@ class _BookmarkLibraryPageState extends State<BookmarkLibraryPage> {
                 store: artwork,
                 iStores: artworks,
                 lightingStore: _lighting,
-                onOpen: widget._searchOnly && widget._searchAuthor == null
+                onOpen:
+                    widget._searchOnly &&
+                        widget._similarSource == null &&
+                        widget._searchAuthor == null
                     ? () => unawaited(_rememberSearch())
                     : null,
                 onLongPress: () => _chooseFolder(addIds: [id]),
@@ -2074,6 +2181,62 @@ class _SmartEditorState extends State<_SmartEditor> {
   late TagMode mode = widget.initial.mode;
   Timer? timer;
   List<String> suggestions = [];
+  Future<void> recommend() async {
+    FocusScope.of(context).unfocus();
+    final pending = widget.library.discover();
+    final tag = await showModalBottomSheet<String>(
+      context: context,
+      showDragHandle: true,
+      builder: (ctx) => SafeArea(
+        child: FutureBuilder<Discovery>(
+          future: pending,
+          builder: (_, snapshot) {
+            if (snapshot.hasError)
+              return const ListTile(title: Text('无法读取收藏标签'));
+            final items = snapshot.data?.folders;
+            if (items == null)
+              return const SizedBox(
+                height: 120,
+                child: Center(child: CircularProgressIndicator()),
+              );
+            if (items.isEmpty)
+              return const ListTile(
+                title: Text('暂无新的推荐规则'),
+                subtitle: Text('补齐旧收藏后再试，至少两件作品共享标签才会推荐。'),
+              );
+            return Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                const ListTile(
+                  title: Text('推荐智能收藏夹'),
+                  subtitle: Text('按已索引收藏数量排序。点选后可以预览、修改再保存。'),
+                ),
+                Flexible(
+                  child: ListView.builder(
+                    shrinkWrap: true,
+                    itemCount: items.length,
+                    itemBuilder: (_, i) => ListTile(
+                      title: Text(items[i].tag),
+                      trailing: Text('${items[i].count} 件'),
+                      onTap: () => Navigator.pop(ctx, items[i].tag),
+                    ),
+                  ),
+                ),
+              ],
+            );
+          },
+        ),
+      ),
+    );
+    if (!mounted || tag == null) return;
+    if (name.text.trim().isEmpty) name.text = tag;
+    input.text = TagQuery.grouped([
+      [tag],
+    ]).display;
+    mode = TagMode.any;
+    changed();
+  }
+
   void changed() {
     timer?.cancel();
     final text = input.text;
@@ -2166,6 +2329,15 @@ class _SmartEditorState extends State<_SmartEditor> {
               ],
             ),
             const SizedBox(height: 8),
+            if (rule.terms.isEmpty)
+              Align(
+                alignment: Alignment.centerLeft,
+                child: TextButton.icon(
+                  icon: const Icon(Icons.auto_awesome_outlined),
+                  label: const Text('根据收藏推荐规则'),
+                  onPressed: recommend,
+                ),
+              ),
             const Text('自动收录已索引的公开和私密收藏。同步后自动更新，不改变原收藏夹。'),
             TextField(
               controller: name,
