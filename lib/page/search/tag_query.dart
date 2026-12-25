@@ -320,7 +320,8 @@ class TagQuery {
           labels.any(
             (label) =>
                 label == key ||
-                (key.length >= 4 &&
+                (groups.isEmpty &&
+                    key.length >= 4 &&
                     tagAliases(term).length == 1 &&
                     label.contains(key)),
           );

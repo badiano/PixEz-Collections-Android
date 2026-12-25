@@ -141,20 +141,15 @@ List<Illusts> orderSearchPage(
       continue;
     if (tagSearch &&
         rule.terms.isNotEmpty &&
-        rule.terms.every(
-          (term) =>
-              tagAliases(term).length > 1 ||
-              lexicon.links.containsKey(tagKey(term)),
-        ) &&
-        !(rule.mode == TagMode.all
-            ? rule.terms.every(hit)
-            : rule.terms.any(hit)))
+        (rule.groups.isNotEmpty ||
+            rule.terms.every(
+              (term) =>
+                  tagAliases(term).length > 1 ||
+                  lexicon.links.containsKey(tagKey(term)),
+            )) &&
+        !rule.accepts(hit))
       continue;
-    if (order == SearchOrder.exact &&
-        !(rule.mode == TagMode.all
-            ? rule.terms.every(hit)
-            : rule.terms.any(hit)))
-      continue;
+    if (order == SearchOrder.exact && !rule.accepts(hit)) continue;
     final title = tagKey(work.title);
     var coverage = 0, strength = 0;
     for (final term in terms) {

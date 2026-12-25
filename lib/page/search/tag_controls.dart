@@ -148,12 +148,14 @@ class CombineTagsButton extends StatelessWidget {
     icon: const Icon(Icons.playlist_add_check_rounded),
     onPressed: () async {
       FocusScope.of(context).unfocus();
-      final result = await showModalBottomSheet<TagQuery>(
-        context: context,
-        isScrollControlled: true,
-        showDragHandle: true,
-        builder: (_) => _CombineTags(initial, local),
-      );
+      final result = initial.groups.isNotEmpty
+          ? await showTagGroups(context, initial, local: local)
+          : await showModalBottomSheet<TagQuery>(
+              context: context,
+              isScrollControlled: true,
+              showDragHandle: true,
+              builder: (_) => _CombineTags(initial, local),
+            );
       if (context.mounted && result != null) apply(result);
     },
   );
@@ -213,7 +215,29 @@ class _CombineTagsState extends State<_CombineTags> {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            Text('组合标签', style: Theme.of(context).textTheme.titleLarge),
+            Row(
+              children: [
+                Expanded(
+                  child: Text(
+                    '组合标签',
+                    style: Theme.of(context).textTheme.titleLarge,
+                  ),
+                ),
+                TextButton.icon(
+                  icon: const Icon(Icons.add_circle_outline),
+                  label: const Text('分组选择'),
+                  onPressed: () async {
+                    final result = await showTagGroups(
+                      context,
+                      rule,
+                      local: widget.local,
+                    );
+                    if (context.mounted && result != null)
+                      Navigator.pop(context, result);
+                  },
+                ),
+              ],
+            ),
             const SizedBox(height: 8),
             const Text('多个标签用空格分开。相同含义的标签会自动合并。'),
             for (final (i, name) in ['包含任意一个', '必须全部包含', '排除这些标签'].indexed) ...[

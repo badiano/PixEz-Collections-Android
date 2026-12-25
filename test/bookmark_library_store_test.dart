@@ -581,6 +581,76 @@ void main() {
     },
   );
 
+  testWidgets('choose multiple suggestions then combine with a second group', (
+    tester,
+  ) async {
+    TagQuery? result;
+    await tester.pumpWidget(
+      _navigationApp(
+        pixez_ui.Scaffold(
+          body: CombineTagsButton(
+            local: true,
+            initial: TagQuery.parse(''),
+            apply: (v) => result = v,
+          ),
+        ),
+      ),
+    );
+    await tester.tap(find.byTooltip('组合标签'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('分组选择'));
+    await tester.pumpAndSettle();
+    Future<void> pick(String word) async {
+      await tester.enterText(find.byType(pixez_ui.TextField).last, word);
+      await tester.pump();
+      await tester.tap(find.widgetWithText(pixez_ui.FilterChip, word).first);
+      await tester.pumpAndSettle();
+    }
+
+    await pick('夜景');
+    await pick('星空');
+    await tester.tap(find.byTooltip('添加一组'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('全部匹配 AND'));
+    await tester.pumpAndSettle();
+    await pick('吉他');
+    await tester.tap(find.text('应用分组'));
+    await tester.pumpAndSettle();
+    expect(result?.display, '[夜景 OR 星空] AND [吉他]');
+  });
+
+  test(
+    'expanded suggestions and grouped tag search keep scope and exact matching',
+    () async {
+      final store = BookmarkLibraryStore(22802);
+      await store.prependArtworks(BookmarkVisibility.public, [
+        for (var i = 1; i <= 70; i++) _artwork(i)..tags = [Tags(name: '星空$i')],
+      ]);
+      expect(await store.suggestTags('星空'), hasLength(8));
+      expect(await store.suggestTags('星空', limit: 60), hasLength(60));
+      final rule = TagQuery.grouped([
+        ['星空1', '星空2'],
+        ['星空3'],
+      ]);
+      expect(await store.searchArtworkIds(rule.display), [1, 2, 3]);
+      final folder = await store.createFolder('A');
+      await store.addToFolder(folder, [1, 2, 50]);
+      expect(await store.searchArtworkIds(rule.display, folderId: folder), [
+        1,
+        2,
+      ]);
+      expect(
+        await store.searchArtworkIds(rule.display, folderId: unfiledFolder),
+        [3],
+      );
+      final smart = await store.createFolder('B', rule: rule);
+      final backup = jsonDecode(await store.exportBackup());
+      final other = BookmarkLibraryStore(22803);
+      await other.importBackup(jsonEncode({...backup, 'accountId': 22803}));
+      expect((await other.smartRules())[smart], rule.display);
+    },
+  );
+
   test('group rules round trip and keep alternatives together', () async {
     final store = BookmarkLibraryStore(22801);
     final works = [
@@ -603,6 +673,16 @@ void main() {
     await store.updateSmartFolder(folder, '交集', all);
     expect(await store.folderArtworkIds(folder), [1, 2]);
     expect(await store.searchArtworkIds(all.display), [1, 2]);
+    expect(
+      orderSearchPage(
+        works,
+        all.display,
+        SearchOrder.original,
+      ).map((w) => w.id),
+      [1, 2],
+    );
+    expect(all.pixiv, contains(' ) ( 吉他 OR 夜景 )'));
+    expect(works.where((w) => all.matches(w)).map((w) => w.id), [1, 2]);
     expect(
       TagQuery.parse('[花(春) OR 海] AND [夏] +雨 -云').display,
       '[花(春) OR 海] AND [夏] +雨 -云',

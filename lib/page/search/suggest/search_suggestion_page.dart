@@ -135,7 +135,8 @@ class _SearchSuggestionPageState extends State<SearchSuggestionPage> {
                           ),
                         ),
                       ),
-                      if (TagQuery.parse(_filter.text).terms.length > 1)
+                      if (TagQuery.parse(_filter.text).groups.isEmpty &&
+                          TagQuery.parse(_filter.text).terms.length > 1)
                         SliverToBoxAdapter(
                           child: TagModePicker(
                             mode: _mode,
@@ -359,6 +360,10 @@ class _SearchSuggestionPageState extends State<SearchSuggestionPage> {
     final word = normalizeSearch(query);
     final tags = word.split(' ');
     tagGroup.clear();
+    if (TagQuery.parse(query).groups.isNotEmpty) {
+      idV = false;
+      return;
+    }
     if (tags.length > 1) tagGroup.addAll(tags);
     idV = int.tryParse(word) != null;
     if (word.isEmpty ||

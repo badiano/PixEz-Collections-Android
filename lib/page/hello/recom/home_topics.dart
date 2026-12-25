@@ -60,7 +60,7 @@ class _HomeTopicsState extends State<HomeTopics> {
             TextField(
               autofocus: true,
               controller: _input,
-              maxLength: 128,
+              maxLength: query.groups.isEmpty ? 128 : null,
               decoration: const InputDecoration(
                 labelText: '感兴趣的标签',
                 hintText: '多个标签用空格隔开',
@@ -69,11 +69,12 @@ class _HomeTopicsState extends State<HomeTopics> {
               onChanged: (_) => setState(() {}),
               onSubmitted: (_) => Navigator.pop(context, query),
             ),
-            TagSuggestions(
-              input: _input.text,
-              onPick: (tag) => setState(() => completeTag(_input, tag)),
-            ),
-            if (query.terms.isNotEmpty)
+            if (query.groups.isEmpty)
+              TagSuggestions(
+                input: _input.text,
+                onPick: (tag) => setState(() => completeTag(_input, tag)),
+              ),
+            if (query.groups.isEmpty && query.terms.isNotEmpty)
               Wrap(
                 spacing: 8,
                 children: [
@@ -86,7 +87,7 @@ class _HomeTopicsState extends State<HomeTopics> {
                     ),
                 ],
               ),
-            if (query.terms.length > 1)
+            if (query.groups.isEmpty && query.terms.length > 1)
               TagModePicker(
                 mode: _mode,
                 onChanged: (mode) => setState(() => _mode = mode),

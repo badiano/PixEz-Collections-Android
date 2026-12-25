@@ -280,7 +280,9 @@ class _BookmarkLibraryPageState extends State<BookmarkLibraryPage> {
         _ids = _shuffled ? (ids.toList()..shuffle()) : ids;
         _showPage(0);
       });
-      if (suggestTags && author == null) {
+      if (suggestTags &&
+          author == null &&
+          TagQuery.parse(query).groups.isEmpty) {
         final tags = await _library.suggestTags(query, folderId: folder);
         if (!mounted || request != _orderRequest) return;
         if (!_shuffled) setState(() => _tagSuggestions = tags);
@@ -1247,7 +1249,7 @@ class _BookmarkLibraryPageState extends State<BookmarkLibraryPage> {
             ? TextField(
                 controller: _searchInput,
                 autofocus: true,
-                maxLength: 256,
+                maxLength: _searchInput.text.startsWith("[") ? null : 256,
                 textInputAction: TextInputAction.search,
                 decoration: InputDecoration(
                   hintText: _searchingAuthors ? '作者名、账号或链接' : '作品标题、标签或链接',
@@ -1383,6 +1385,7 @@ class _BookmarkLibraryPageState extends State<BookmarkLibraryPage> {
           if (search &&
               author == null &&
               !_searchingAuthors &&
+              TagQuery.parse(_searchInput.text).groups.isEmpty &&
               TagQuery.parse(_searchInput.text).terms.length > 1)
             TagModePicker(
               mode: _tagMode,

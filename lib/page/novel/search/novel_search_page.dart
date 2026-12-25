@@ -129,7 +129,8 @@ class _NovelSearchPageState extends State<NovelSearchPage> {
                   ),
                 ],
               ),
-              if (TagQuery.parse(_textEditingController.text).terms.length > 1)
+              if (TagQuery.parse(_textEditingController.text).groups.isEmpty &&
+                  TagQuery.parse(_textEditingController.text).terms.length > 1)
                 SliverToBoxAdapter(
                   child: TagModePicker(
                     mode: _mode,

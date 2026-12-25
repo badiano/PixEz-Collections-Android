@@ -498,9 +498,14 @@ class BookmarkLibraryStore {
     }
 
     await _ensureSearchColumns(db);
-    final (match, terms) = TagQuery.parse(
-      query,
-    ).sql('b.search_text', await dictionary());
+    final rule = TagQuery.parse(query);
+    if (rule.groups.isNotEmpty) {
+      final matches = await _matchingTags(db, query);
+      if (folderId == null || matches.isEmpty) return matches;
+      final ids = matches.toSet();
+      return (await folderArtworkIds(folderId)).where(ids.contains).toList();
+    }
+    final (match, terms) = rule.sql('b.search_text', await dictionary());
     return _artworkIdsMatching(db, folderId, match, terms);
   }
 
@@ -1119,13 +1124,9 @@ class BookmarkLibraryStore {
   static final _fresh = <(int, String), int>{};
   // Cache the derived membership so scoped search, authors and shuffle all
   // use the same snapshot. Manual folder membership is never rebuilt.
-  Future<void> _refreshRule(String? id) async {
-    if (id == null || _fresh[(accountId, id)] == revision) return;
-    final rule = (await smartRules())[id];
-    if (rule == null) return;
-    final db = await _database;
-    await _ensureSearchColumns(db);
-    final before = revision;
+  // Group selections are exact tags. Share smart-folder matching so a title
+  // cannot satisfy a group and large selections avoid SQLite variable limits.
+  Future<List<int>> _matchingTags(Database db, String rule) async {
     final rows = await db.rawQuery(
       '''
       SELECT artwork_id, tag_labels, tag_pairs FROM bookmark_index
@@ -1134,11 +1135,21 @@ class BookmarkLibraryStore {
     ''',
       [accountId],
     );
-    final ids = await compute(_matchSmart, (
+    return compute(_matchSmart, (
       rule: rule,
       rows: rows,
       groups: await customAliases(),
     ));
+  }
+
+  Future<void> _refreshRule(String? id) async {
+    if (id == null || _fresh[(accountId, id)] == revision) return;
+    final rule = (await smartRules())[id];
+    if (rule == null) return;
+    final db = await _database;
+    await _ensureSearchColumns(db);
+    final before = revision;
+    final ids = await _matchingTags(db, rule);
     await db.transaction((txn) async {
       final batch = txn.batch();
       batch.delete(
