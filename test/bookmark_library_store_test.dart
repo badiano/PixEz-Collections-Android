@@ -651,6 +651,76 @@ void main() {
     },
   );
 
+  test(
+    'preview matches saved rules, aliases and scope across visibility',
+    () async {
+      final db = BookmarkLibraryStore(2401);
+      await db.prependArtworks(BookmarkVisibility.public, [
+        _artwork(1)..tags = [Tags(name: 'ガルクラ'), Tags(name: '吉他')],
+        _artwork(2)..tags = [Tags(name: 'GBC')],
+        _artwork(3)..tags = [Tags(name: '吉他'), Tags(name: '夜景')],
+      ]);
+      await db.prependArtworks(BookmarkVisibility.private, [
+        _artwork(2)..tags = [Tags(name: '吉他')],
+        _artwork(4)..tags = [Tags(name: '夜景')],
+      ]);
+      final folder = await db.createFolder('测试');
+      await db.addToFolder(folder, [3, 1]);
+      for (final scope in [null, folder, unfiledFolder]) {
+        final preview = await db.previewIndex(folderId: scope);
+        for (final word in [
+          '[gbc OR 夜景] AND [吉他]',
+          '[夜景] OR [GBC] -吉他',
+          '[吉他 OR 夜景] +gbc',
+          '[星空]',
+        ]) {
+          expect(
+            preview.match(TagQuery.parse(word)),
+            await db.searchArtworkIds(word, folderId: scope),
+          );
+        }
+        expect(
+          preview.match(TagQuery.parse('[gbc] AND [吉他]')),
+          isNot(contains(2)),
+        );
+      }
+    },
+  );
+
+  testWidgets('preview follows rapid edits and opens without saving', (
+    tester,
+  ) async {
+    final db = BookmarkLibraryStore(2402);
+    await tester.runAsync(() async {
+      await db.prependArtworks(BookmarkVisibility.public, [
+        _artwork(81)
+          ..isMuted = true
+          ..tags = [Tags(name: '星空')],
+      ]);
+      Future<void> show(String text) async {
+        await tester.pumpWidget(
+          _navigationApp(
+            pixez_ui.Scaffold(
+              body: TagMatchPreview(library: db, rule: TagQuery.parse(text)),
+            ),
+          ),
+        );
+      }
+
+      await show('[雨]');
+      await show('[星空]');
+      await _waitFor(tester, find.text('匹配 1 件收藏'));
+      await tester.tap(find.text('预览作品'));
+      await _waitFor(tester, find.text('ID 81'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byTooltip('关闭预览'));
+      await tester.pumpAndSettle();
+      await show('[雨]');
+      await _waitFor(tester, find.text('已索引收藏中暂无匹配'));
+      expect(await db.folders(), isEmpty);
+    });
+  });
+
   test('group rules round trip and keep alternatives together', () async {
     final store = BookmarkLibraryStore(22801);
     final works = [

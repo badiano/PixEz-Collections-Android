@@ -1127,7 +1127,16 @@ class BookmarkLibraryStore {
   // Group selections are exact tags. Share smart-folder matching so a title
   // cannot satisfy a group and large selections avoid SQLite variable limits.
   Future<List<int>> _matchingTags(Database db, String rule) async {
-    final rows = await db.rawQuery(
+    final rows = await _tagRows(db);
+    return compute(_matchSmart, (
+      rule: rule,
+      rows: rows,
+      groups: await customAliases(),
+    ));
+  }
+
+  Future<List<Map<String, Object?>>> _tagRows(Database db) async {
+    return db.rawQuery(
       '''
       SELECT artwork_id, tag_labels, tag_pairs FROM bookmark_index
       WHERE account_id=? AND visibility IN ('public','private') AND tag_labels IS NOT NULL
@@ -1135,10 +1144,18 @@ class BookmarkLibraryStore {
     ''',
       [accountId],
     );
-    return compute(_matchSmart, (
-      rule: rule,
-      rows: rows,
+  }
+
+  // Only held while editing. Learn aliases across the whole account, even
+  // when the preview is restricted to one folder.
+  Future<TagPreviewIndex> previewIndex({String? folderId}) async {
+    final db = await _database;
+    await _ensureSearchColumns(db);
+    final scope = folderId == null ? null : await folderArtworkIds(folderId);
+    return compute(_buildPreview, (
+      rows: await _tagRows(db),
       groups: await customAliases(),
+      scope: scope,
     ));
   }
 
@@ -1622,4 +1639,59 @@ TagLexicon buildTagLexicon(
     }
   }
   return TagLexicon(links, forms);
+}
+
+class TagPreviewIndex {
+  final List<int> _ids;
+  final Map<String, Set<int>> _byTag;
+  final TagLexicon _lexicon;
+  final List<int>? _scope;
+  TagPreviewIndex._(this._ids, this._byTag, this._lexicon, this._scope);
+
+  List<int> match(TagQuery query) {
+    if (query.terms.isEmpty) return [];
+    Set<int> rows(String term) =>
+        _byTag[_lexicon.resolve(term)] ?? const <int>{};
+    final candidates = <int>{for (final t in query.terms) ...rows(t)};
+    final result = <int>{};
+    final resolved = {
+      for (final t in {...query.terms, ...query.must}) t: rows(t),
+    };
+    final excluded = [for (final t in query.exclusions) rows(t.substring(1))];
+    // Public and private copies must each satisfy the complete rule.
+    for (final i in candidates) {
+      bool hit(String t) => resolved[t]!.contains(i);
+      if (query.accepts(hit) &&
+          query.must.every(hit) &&
+          !excluded.any((set) => set.contains(i)))
+        result.add(_ids[i]);
+    }
+    return (_scope ?? _ids).where(result.remove).toList();
+  }
+}
+
+TagPreviewIndex _buildPreview(
+  ({
+    List<Map<String, Object?>> rows,
+    List<List<String>> groups,
+    List<int>? scope,
+  })
+  data,
+) {
+  final lexicon = TagLexicon(learnTagLinks(data.rows, data.groups));
+  final ids = <int>[];
+  final byTag = <String, Set<int>>{};
+  final scope = data.scope?.toSet();
+  final keys = <String, String>{};
+  for (final row in data.rows) {
+    final id = row['artwork_id'] as int;
+    if (scope != null && !scope.contains(id)) continue;
+    final i = ids.length;
+    ids.add(id);
+    for (final label in (row['tag_labels'] as String).split('\n')) {
+      final key = keys.putIfAbsent(label, () => lexicon.resolve(label));
+      if (key.isNotEmpty) (byTag[key] ??= <int>{}).add(i);
+    }
+  }
+  return TagPreviewIndex._(ids, byTag, lexicon, data.scope);
 }

@@ -1275,6 +1275,12 @@ class _BookmarkLibraryPageState extends State<BookmarkLibraryPage> {
             if (!_searchingAuthors)
               CombineTagsButton(
                 local: true,
+                folderId: _searchScope,
+                preview: (q) => TagMatchPreview(
+                  library: _library,
+                  rule: q,
+                  folderId: _searchScope,
+                ),
                 initial: TagQuery.parse(_searchInput.text, mode: _tagMode),
                 apply: (rule) {
                   _tagMode = rule.mode;
@@ -2135,6 +2141,8 @@ class _SmartEditorState extends State<_SmartEditor> {
                       rule,
                       local: true,
                       library: widget.library,
+                      preview: (q) =>
+                          TagMatchPreview(library: widget.library, rule: q),
                     );
                     if (!mounted || result == null) return;
                     mode = result.mode;
@@ -2147,6 +2155,8 @@ class _SmartEditorState extends State<_SmartEditor> {
                   CombineTagsButton(
                     local: true,
                     initial: rule,
+                    preview: (q) =>
+                        TagMatchPreview(library: widget.library, rule: q),
                     apply: (result) {
                       mode = result.mode;
                       input.text = result.editable.join(' ');
@@ -2202,6 +2212,7 @@ class _SmartEditorState extends State<_SmartEditor> {
                   style: Theme.of(context).textTheme.bodySmall,
                 ),
               ),
+            TagMatchPreview(library: widget.library, rule: rule),
             FilledButton(
               onPressed: rule.terms.isEmpty
                   ? null
@@ -2215,6 +2226,157 @@ class _SmartEditorState extends State<_SmartEditor> {
             ),
           ],
         ),
+      ),
+    );
+  }
+}
+
+class TagMatchPreview extends StatefulWidget {
+  const TagMatchPreview({
+    super.key,
+    required this.library,
+    required this.rule,
+    this.folderId,
+  });
+  final BookmarkLibraryStore library;
+  final TagQuery rule;
+  final String? folderId;
+  @override
+  State<TagMatchPreview> createState() => _TagMatchPreviewState();
+}
+
+class _TagMatchPreviewState extends State<TagMatchPreview> {
+  Timer? delay;
+  Future<TagPreviewIndex>? index;
+  int? revision;
+  List<int>? matches;
+  bool failed = false;
+  int request = 0;
+  @override
+  void initState() {
+    super.initState();
+    schedule();
+  }
+
+  @override
+  void didUpdateWidget(TagMatchPreview old) {
+    super.didUpdateWidget(old);
+    final changed =
+        widget.folderId != old.folderId ||
+        widget.library.accountId != old.library.accountId ||
+        widget.library.revision != revision;
+    if (changed) index = null;
+    if (changed || old.rule.display != widget.rule.display) schedule();
+  }
+
+  void schedule() {
+    final current = ++request;
+    delay?.cancel();
+    revision = widget.library.revision;
+    failed = false;
+    matches = null;
+    if (widget.rule.terms.isEmpty) return;
+    delay = Timer(const Duration(milliseconds: 180), () async {
+      try {
+        final data = await (index ??= widget.library.previewIndex(
+          folderId: widget.folderId,
+        ));
+        if (!mounted || request != current) return;
+        final ids = data.match(widget.rule);
+        setState(() => matches = ids);
+      } catch (_) {
+        if (!mounted || request != current) return;
+        setState(() {
+          index = null;
+          failed = true;
+        });
+      }
+    });
+  }
+
+  @override
+  void dispose() {
+    delay?.cancel();
+    super.dispose();
+  }
+
+  void open(List<int> ids) {
+    FocusScope.of(context).unfocus();
+    final library = widget.library;
+    showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      useSafeArea: true,
+      showDragHandle: true,
+      builder: (context) => FractionallySizedBox(
+        heightFactor: .72,
+        child: SafeArea(
+          child: Column(
+            children: [
+              ListTile(
+                title: Text('匹配 ${ids.length} 件收藏'),
+                subtitle: const Text('仅统计已索引作品，沿用当前屏蔽设置'),
+                trailing: IconButton(
+                  tooltip: '关闭预览',
+                  onPressed: () => Navigator.pop(context),
+                  icon: const Icon(Icons.close),
+                ),
+              ),
+              Expanded(
+                child: ListView.builder(
+                  itemCount: ids.length,
+                  itemExtent: 68,
+                  itemBuilder: (_, i) => Padding(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 16,
+                      vertical: 8,
+                    ),
+                    child: _FolderThumb(
+                      key: ValueKey(ids[i]),
+                      library: library,
+                      id: ids[i],
+                      details: true,
+                      smart: true,
+                    ),
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (widget.rule.terms.isEmpty) return const SizedBox.shrink();
+    final ids = matches;
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 16),
+      child: Row(
+        children: [
+          Expanded(
+            child: Text(
+              failed
+                  ? '暂时无法统计'
+                  : ids == null
+                  ? '正在统计…'
+                  : ids.isEmpty
+                  ? '已索引收藏中暂无匹配'
+                  : '匹配 ${ids.length} 件收藏',
+              style: Theme.of(context).textTheme.titleSmall,
+            ),
+          ),
+          TextButton(
+            onPressed: failed
+                ? () => setState(schedule)
+                : ids == null || ids.isEmpty
+                ? null
+                : () => open(ids),
+            child: Text(failed ? '重试' : '预览作品'),
+          ),
+        ],
       ),
     );
   }

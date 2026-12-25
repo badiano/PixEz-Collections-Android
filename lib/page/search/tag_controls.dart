@@ -132,15 +132,21 @@ Future<TagLexicon> searchLexicon() async {
   return const TagLexicon();
 }
 
+typedef TagPreviewBuilder = Widget Function(TagQuery rule);
+
 class CombineTagsButton extends StatelessWidget {
   final TagQuery initial;
   final ValueChanged<TagQuery> apply;
   final bool local;
+  final TagPreviewBuilder? preview;
+  final String? folderId;
   const CombineTagsButton({
     super.key,
     required this.initial,
     required this.apply,
     this.local = false,
+    this.preview,
+    this.folderId,
   });
   @override
   Widget build(BuildContext context) => IconButton(
@@ -149,12 +155,18 @@ class CombineTagsButton extends StatelessWidget {
     onPressed: () async {
       FocusScope.of(context).unfocus();
       final result = initial.groups.isNotEmpty
-          ? await showTagGroups(context, initial, local: local)
+          ? await showTagGroups(
+              context,
+              initial,
+              local: local,
+              preview: preview,
+              folderId: folderId,
+            )
           : await showModalBottomSheet<TagQuery>(
               context: context,
               isScrollControlled: true,
               showDragHandle: true,
-              builder: (_) => _CombineTags(initial, local),
+              builder: (_) => _CombineTags(initial, local, preview, folderId),
             );
       if (context.mounted && result != null) apply(result);
     },
@@ -162,9 +174,11 @@ class CombineTagsButton extends StatelessWidget {
 }
 
 class _CombineTags extends StatefulWidget {
-  const _CombineTags(this.initial, this.local);
+  const _CombineTags(this.initial, this.local, this.preview, this.folderId);
   final TagQuery initial;
   final bool local;
+  final TagPreviewBuilder? preview;
+  final String? folderId;
   @override
   State<_CombineTags> createState() => _CombineTagsState();
 }
@@ -231,6 +245,8 @@ class _CombineTagsState extends State<_CombineTags> {
                       context,
                       rule,
                       local: widget.local,
+                      preview: widget.preview,
+                      folderId: widget.folderId,
                     );
                     if (context.mounted && result != null)
                       Navigator.pop(context, result);
@@ -291,20 +307,30 @@ Future<TagQuery?> showTagGroups(
   TagQuery initial, {
   required bool local,
   BookmarkLibraryStore? library,
+  TagPreviewBuilder? preview,
+  String? folderId,
 }) {
   FocusScope.of(context).unfocus();
   return showModalBottomSheet<TagQuery>(
     context: context,
     isScrollControlled: true,
     useSafeArea: true,
-    builder: (_) => _TagGroups(initial, local, library),
+    builder: (_) => _TagGroups(initial, local, library, preview, folderId),
   );
 }
 
 class _TagGroups extends StatefulWidget {
-  const _TagGroups(this.initial, this.local, this.library);
+  const _TagGroups(
+    this.initial,
+    this.local,
+    this.library,
+    this.preview,
+    this.folderId,
+  );
   final TagQuery initial;
   final bool local;
+  final TagPreviewBuilder? preview;
+  final String? folderId;
   final BookmarkLibraryStore? library;
   @override
   State<_TagGroups> createState() => _TagGroupsState();
@@ -374,7 +400,13 @@ class _TagGroupsState extends State<_TagGroups> {
             if (user == null) return;
             library = BookmarkLibraryStore(user);
           }
-          add(await library.suggestTags(word, limit: 60));
+          add(
+            await library.suggestTags(
+              word,
+              limit: 60,
+              folderId: widget.folderId,
+            ),
+          );
         } catch (_) {
           /* Input and built-in aliases are always available. */
         }
@@ -433,6 +465,7 @@ class _TagGroupsState extends State<_TagGroups> {
                   ],
                 ),
               ),
+              if (widget.preview != null) widget.preview!(query),
               Expanded(
                 child: ListView(
                   padding: const EdgeInsets.symmetric(
