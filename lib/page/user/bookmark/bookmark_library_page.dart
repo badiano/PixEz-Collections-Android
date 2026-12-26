@@ -26,7 +26,15 @@ import 'package:waterfall_flow/waterfall_flow.dart';
 import 'bookmark_indexer.dart';
 import 'bookmark_library_store.dart';
 
-enum _LibraryAction { snapshots, export, restore, history, rescan }
+enum _LibraryAction {
+  sync,
+  completeIndex,
+  snapshots,
+  export,
+  restore,
+  history,
+  rescan,
+}
 
 enum _FolderAction { open, create, smart, reorder, rename, apply, delete }
 
@@ -719,7 +727,17 @@ class _BookmarkLibraryPageState extends State<BookmarkLibraryPage> {
           Uint8List.fromList(utf8.encode(contents)),
         );
       }
-      if (mounted) setState(() => _message = restore ? '已合并备份' : '已导出备份');
+      if (mounted) {
+        setState(() => _message = null);
+        ScaffoldMessenger.of(context)
+          ..hideCurrentSnackBar()
+          ..showSnackBar(
+            SnackBar(
+              content: Text(restore ? '已合并备份' : '已导出备份'),
+              duration: const Duration(seconds: 2),
+            ),
+          );
+      }
     } catch (_) {
       if (mounted)
         setState(
@@ -879,9 +897,14 @@ class _BookmarkLibraryPageState extends State<BookmarkLibraryPage> {
                               decoration: InputDecoration(
                                 prefixIcon: const Icon(Icons.search),
                                 hintText: '查找收藏夹',
+                                filled: true,
+                                fillColor: Theme.of(
+                                  ctx,
+                                ).colorScheme.surfaceContainerHighest,
                                 isDense: true,
                                 border: OutlineInputBorder(
                                   borderRadius: BorderRadius.circular(24),
+                                  borderSide: BorderSide.none,
                                 ),
                               ),
                             ),
@@ -934,23 +957,60 @@ class _BookmarkLibraryPageState extends State<BookmarkLibraryPage> {
                               onTap: () =>
                                   choose(_FolderAction.open, unfiledFolder),
                             ),
-                            ListTile(
-                              leading: const Icon(
-                                Icons.create_new_folder_outlined,
+                            Padding(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 12,
+                                vertical: 4,
                               ),
-                              title: const Text('新建收藏夹'),
-                              onTap: () => choose(_FolderAction.create),
-                            ),
-                            ListTile(
-                              leading: const Icon(Icons.auto_awesome_outlined),
-                              title: const Text('新建智能收藏夹'),
-                              onTap: () => choose(_FolderAction.smart),
+                              child: Wrap(
+                                spacing: 8,
+                                children: [
+                                  FilledButton.tonalIcon(
+                                    onPressed: () =>
+                                        choose(_FolderAction.create),
+                                    icon: const Icon(Icons.add, size: 18),
+                                    label: const Text('新建收藏夹'),
+                                  ),
+                                  OutlinedButton.icon(
+                                    onPressed: () =>
+                                        choose(_FolderAction.smart),
+                                    icon: const Icon(
+                                      Icons.auto_awesome_outlined,
+                                      size: 18,
+                                    ),
+                                    label: const Text('新建智能收藏夹'),
+                                  ),
+                                ],
+                              ),
                             ),
                             if (folders.length > 1)
-                              ListTile(
-                                leading: const Icon(Icons.sort),
-                                title: const Text('调整收藏夹顺序'),
-                                onTap: () => choose(_FolderAction.reorder),
+                              Padding(
+                                padding: const EdgeInsets.only(
+                                  left: 16,
+                                  right: 8,
+                                ),
+                                child: Row(
+                                  children: [
+                                    Expanded(
+                                      child: Text(
+                                        '我的收藏夹 · ${folders.length}',
+                                        style: Theme.of(
+                                          ctx,
+                                        ).textTheme.titleSmall,
+                                        overflow: TextOverflow.ellipsis,
+                                      ),
+                                    ),
+                                    TextButton.icon(
+                                      icon: const Icon(
+                                        Icons.swap_vert,
+                                        size: 18,
+                                      ),
+                                      label: const Text('调整收藏夹顺序'),
+                                      onPressed: () =>
+                                          choose(_FolderAction.reorder),
+                                    ),
+                                  ],
+                                ),
                               ),
                             const Divider(),
                           ],
@@ -958,7 +1018,11 @@ class _BookmarkLibraryPageState extends State<BookmarkLibraryPage> {
                             Padding(
                               padding: const EdgeInsets.all(20),
                               child: Text(
-                                query.isEmpty ? '暂无普通收藏夹' : '没有匹配的收藏夹',
+                                query.isEmpty
+                                    ? (addIds == null
+                                          ? '新建收藏夹，开始整理作品'
+                                          : '暂无普通收藏夹')
+                                    : '没有匹配的收藏夹',
                                 textAlign: TextAlign.center,
                               ),
                             ),
@@ -985,36 +1049,36 @@ class _BookmarkLibraryPageState extends State<BookmarkLibraryPage> {
                                     selected: current == f.id,
                                     subtitle: Text(
                                       smart
-                                          ? rules[f.id]!
+                                          ? '智能 · ${rules[f.id]}'
                                           : '${stats.total} 件作品',
                                       maxLines: 1,
                                       overflow: TextOverflow.ellipsis,
                                     ),
-                                    trailing: Row(
-                                      mainAxisSize: MainAxisSize.min,
-                                      children: [
-                                        IconButton(
-                                          tooltip: smart ? '编辑规则' : '重命名',
-                                          icon: Icon(
-                                            smart
-                                                ? Icons.tune
-                                                : Icons.edit_outlined,
-                                          ),
-                                          onPressed: () => choose(
-                                            smart
-                                                ? _FolderAction.smart
-                                                : _FolderAction.rename,
-                                            f.id,
-                                          ),
+                                    selectedTileColor: Theme.of(
+                                      ctx,
+                                    ).colorScheme.secondaryContainer,
+                                    shape: RoundedRectangleBorder(
+                                      borderRadius: BorderRadius.circular(16),
+                                    ),
+                                    trailing: PopupMenuButton<_FolderAction>(
+                                      tooltip: '管理收藏夹',
+                                      onSelected: (v) => choose(v, f.id),
+                                      itemBuilder: (_) => [
+                                        PopupMenuItem(
+                                          value: smart
+                                              ? _FolderAction.smart
+                                              : _FolderAction.rename,
+                                          child: Text(smart ? '编辑规则' : '重命名'),
                                         ),
-                                        IconButton(
-                                          tooltip: '删除收藏夹',
-                                          icon: const Icon(
-                                            Icons.delete_outline,
-                                          ),
-                                          onPressed: () => choose(
-                                            _FolderAction.delete,
-                                            f.id,
+                                        PopupMenuItem(
+                                          value: _FolderAction.delete,
+                                          child: Text(
+                                            '删除收藏夹',
+                                            style: TextStyle(
+                                              color: Theme.of(
+                                                ctx,
+                                              ).colorScheme.error,
+                                            ),
                                           ),
                                         ),
                                       ],
@@ -1315,6 +1379,7 @@ class _BookmarkLibraryPageState extends State<BookmarkLibraryPage> {
         ? FolderSort.original
         : await _library.folderSort(folderId);
     if (!mounted) return;
+    _message = null;
     _sort = mode;
     _folder = folderId;
     _folderName = folderId == unfiledFolder
@@ -1339,6 +1404,10 @@ class _BookmarkLibraryPageState extends State<BookmarkLibraryPage> {
     return Scaffold(
       appBar: AppBar(
         elevation: 0,
+        toolbarHeight: max(
+          56.0,
+          MediaQuery.textScalerOf(context).scale(42) + 8,
+        ),
         title: similar
             ? Text('相似收藏 · ${_ids.length}')
             : author != null
@@ -1361,7 +1430,7 @@ class _BookmarkLibraryPageState extends State<BookmarkLibraryPage> {
                 },
                 onSubmitted: (_) => _runSearch(remember: true),
               )
-            : Text(_folderName ?? '收藏整理'),
+            : _libraryTitle(),
         actions: [
           if (similar)
             IconButton(
@@ -1409,11 +1478,12 @@ class _BookmarkLibraryPageState extends State<BookmarkLibraryPage> {
               icon: const Icon(Icons.clear),
             ),
           ] else ...[
-            IconButton(
-              tooltip: '搜索收藏',
-              onPressed: _openSearch,
-              icon: const Icon(Icons.search),
-            ),
+            if (!_selecting)
+              IconButton(
+                tooltip: '搜索收藏',
+                onPressed: _openSearch,
+                icon: const Icon(Icons.search),
+              ),
             IconButton(
               tooltip: _selecting ? '退出多选' : '多选',
               onPressed: () => setState(() {
@@ -1422,51 +1492,69 @@ class _BookmarkLibraryPageState extends State<BookmarkLibraryPage> {
               }),
               icon: Icon(_selecting ? Icons.close : Icons.checklist),
             ),
-            PopupMenuButton<_LibraryAction>(
-              tooltip: '更多',
-              onSelected: (action) {
-                switch (action) {
-                  case _LibraryAction.export:
-                    unawaited(_backup(false));
-                  case _LibraryAction.restore:
-                    unawaited(_backup(true));
-                  case _LibraryAction.snapshots:
-                    unawaited(_snapshots());
-                  case _LibraryAction.history:
-                    unawaited(_showHistory());
-                  case _LibraryAction.rescan:
-                    unawaited(_buildIndex(refresh: true));
-                }
-              },
-              itemBuilder: (_) => [
-                PopupMenuItem(
-                  value: _LibraryAction.history,
-                  enabled: !_indexing && !_syncing,
-                  child: const Text('收藏夹历史'),
-                ),
-                if (_complete)
+            if (!_selecting)
+              PopupMenuButton<_LibraryAction>(
+                tooltip: '更多',
+                onSelected: (action) {
+                  switch (action) {
+                    case _LibraryAction.sync:
+                      unawaited(_syncLatest());
+                    case _LibraryAction.completeIndex:
+                      unawaited(_buildIndex());
+                    case _LibraryAction.export:
+                      unawaited(_backup(false));
+                    case _LibraryAction.restore:
+                      unawaited(_backup(true));
+                    case _LibraryAction.snapshots:
+                      unawaited(_snapshots());
+                    case _LibraryAction.history:
+                      unawaited(_showHistory());
+                    case _LibraryAction.rescan:
+                      unawaited(_buildIndex(refresh: true));
+                  }
+                },
+                itemBuilder: (_) => [
                   PopupMenuItem(
-                    value: _LibraryAction.rescan,
+                    value: _LibraryAction.sync,
                     enabled: !_indexing && !_syncing,
-                    child: Text(_refreshPending ? '继续完整重扫' : '完整重扫收藏'),
+                    child: const Text('同步最新'),
                   ),
-                PopupMenuItem(
-                  value: _LibraryAction.snapshots,
-                  enabled: !_indexing && !_syncing,
-                  child: Text(_library.backupFailed ? '自动备份 · 上次失败' : '自动备份'),
-                ),
-                PopupMenuItem(
-                  value: _LibraryAction.export,
-                  enabled: !_indexing && !_syncing,
-                  child: const Text('导出备份'),
-                ),
-                PopupMenuItem(
-                  value: _LibraryAction.restore,
-                  enabled: !_indexing && !_syncing,
-                  child: const Text('导入备份'),
-                ),
-              ],
-            ),
+                  if (!_complete)
+                    PopupMenuItem(
+                      value: _LibraryAction.completeIndex,
+                      enabled: !_indexing && !_syncing,
+                      child: const Text('补齐旧收藏'),
+                    ),
+                  const PopupMenuDivider(),
+                  PopupMenuItem(
+                    value: _LibraryAction.history,
+                    enabled: !_indexing && !_syncing,
+                    child: const Text('收藏夹历史'),
+                  ),
+                  if (_complete)
+                    PopupMenuItem(
+                      value: _LibraryAction.rescan,
+                      enabled: !_indexing && !_syncing,
+                      child: Text(_refreshPending ? '继续完整重扫' : '完整重扫收藏'),
+                    ),
+                  const PopupMenuDivider(),
+                  PopupMenuItem(
+                    value: _LibraryAction.snapshots,
+                    enabled: !_indexing && !_syncing,
+                    child: Text(_library.backupFailed ? '自动备份 · 上次失败' : '自动备份'),
+                  ),
+                  PopupMenuItem(
+                    value: _LibraryAction.export,
+                    enabled: !_indexing && !_syncing,
+                    child: const Text('导出备份'),
+                  ),
+                  PopupMenuItem(
+                    value: _LibraryAction.restore,
+                    enabled: !_indexing && !_syncing,
+                    child: const Text('导入备份'),
+                  ),
+                ],
+              ),
           ],
         ],
       ),
@@ -1605,15 +1693,41 @@ class _BookmarkLibraryPageState extends State<BookmarkLibraryPage> {
     final author = widget._searchAuthor;
     final showCount =
         !_searching && (author != null || _searchInput.text.trim().isNotEmpty);
+    final theme = Theme.of(context);
+    final scope = _searchScope == null ? '全部收藏（含私密）' : (_folderName ?? '当前收藏夹');
+    final compact =
+        MediaQuery.sizeOf(context).width < 360 ||
+        MediaQuery.textScalerOf(context).scale(14) > 16;
     return Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
+      padding: const EdgeInsets.fromLTRB(16, 4, 8, 4),
       child: Row(
         children: [
           Expanded(
-            child: Text(
-              _searchScope == null ? '全部收藏（含私密）' : (_folderName ?? '当前收藏夹'),
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                if (showCount)
+                  Text(
+                    _searchingAuthors
+                        ? '${_authors.length} 位作者'
+                        : '${_ids.length} 条结果',
+                    style: theme.textTheme.labelLarge,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                Tooltip(
+                  message: scope,
+                  child: Text(
+                    scope,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: theme.textTheme.bodySmall?.copyWith(
+                      color: theme.colorScheme.onSurfaceVariant,
+                    ),
+                  ),
+                ),
+              ],
             ),
           ),
           if (_folder != null)
@@ -1625,21 +1739,49 @@ class _BookmarkLibraryPageState extends State<BookmarkLibraryPage> {
               },
               child: Text(_searchAll ? '只搜当前夹' : '搜全部'),
             ),
-          if (showCount)
-            Padding(
-              padding: const EdgeInsets.only(left: 8),
-              child: Text(
-                _searchingAuthors
-                    ? '${_authors.length} 位作者'
-                    : '${_ids.length} 条结果',
-              ),
-            ),
           if (_ids.length > 1 || _shuffled)
-            TextButton(
-              onPressed: _toggleShuffle,
-              child: Text(_shuffled ? '恢复顺序' : '打乱结果'),
-            ),
+            if (compact)
+              IconButton(
+                tooltip: _shuffled ? '恢复顺序' : '打乱结果',
+                onPressed: _toggleShuffle,
+                icon: Icon(_shuffled ? Icons.undo : Icons.shuffle),
+              )
+            else
+              TextButton.icon(
+                onPressed: _toggleShuffle,
+                icon: Icon(_shuffled ? Icons.undo : Icons.shuffle, size: 18),
+                label: Text(_shuffled ? '恢复顺序' : '打乱结果'),
+              ),
         ],
+      ),
+    );
+  }
+
+  Widget _emptyState(IconData icon, String title, String hint) {
+    final theme = Theme.of(context);
+    return Center(
+      child: SingleChildScrollView(
+        padding: const EdgeInsets.all(22),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(icon, size: 36, color: theme.colorScheme.primary),
+            const SizedBox(height: 12),
+            Text(
+              title,
+              style: theme.textTheme.titleMedium,
+              textAlign: TextAlign.center,
+            ),
+            const SizedBox(height: 6),
+            Text(
+              hint,
+              style: theme.textTheme.bodyMedium?.copyWith(
+                color: theme.colorScheme.onSurfaceVariant,
+              ),
+              textAlign: TextAlign.center,
+            ),
+          ],
+        ),
       ),
     );
   }
@@ -1680,7 +1822,11 @@ class _BookmarkLibraryPageState extends State<BookmarkLibraryPage> {
     }
     if (!_searchingAuthors) return _buildArtworks();
     if (_authors.isEmpty) {
-      return const Center(child: Text('已索引的收藏中没有匹配的作者'));
+      return _emptyState(
+        Icons.person_search_outlined,
+        '没有匹配的作者',
+        '试试作者账号、用户 ID 或个人主页链接',
+      );
     }
     return ListView.builder(
       itemCount: _authors.length,
@@ -1711,8 +1857,10 @@ class _BookmarkLibraryPageState extends State<BookmarkLibraryPage> {
 
   Widget _buildSearchHistory() {
     if (_history.isEmpty) {
-      return Center(
-        child: Text(_searchingAuthors ? '搜索收藏里的作者' : '搜索标题、标签、作品 ID 或链接'),
+      return _emptyState(
+        _searchingAuthors ? Icons.person_search_outlined : Icons.search_rounded,
+        _searchingAuthors ? '搜索收藏里的作者' : '搜索收藏作品',
+        _searchingAuthors ? '输入作者名、账号或个人主页链接' : '输入标题、标签、作品 ID 或链接，也可以点右上角组合标签',
       );
     }
     return ListView.builder(
@@ -1752,100 +1900,88 @@ class _BookmarkLibraryPageState extends State<BookmarkLibraryPage> {
     return _ids.isEmpty ? '已索引的收藏中没有匹配结果' : '找到的作品暂时无法显示';
   }
 
-  Widget _buildActions() {
-    final textTheme = Theme.of(context).textTheme;
-    return Padding(
-      padding: const EdgeInsets.fromLTRB(12, 4, 12, 4),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(
-            children: [
-              Expanded(
-                child: FilledButton.tonalIcon(
-                  style: FilledButton.styleFrom(
-                    padding: const EdgeInsets.symmetric(horizontal: 8),
-                  ),
-                  icon: const Icon(Icons.folder_open_outlined, size: 19),
-                  label: const Text(
-                    '收藏夹',
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                  ),
-                  onPressed: () => _chooseFolder(),
-                ),
-              ),
-              IconButton(
-                tooltip: '新建收藏夹',
-                icon: const Icon(Icons.create_new_folder_outlined),
-                onPressed: () => _createFolder(),
-              ),
-              const SizedBox(height: 22, child: VerticalDivider(width: 14)),
-              TextButton.icon(
-                style: TextButton.styleFrom(
-                  padding: const EdgeInsets.symmetric(horizontal: 6),
-                ),
-                icon: Icon(_shuffled ? Icons.sort : Icons.shuffle, size: 18),
-                label: Text(_shuffled ? '恢复顺序' : '打乱'),
-                onPressed: _ids.isEmpty && !_shuffled ? null : _toggleShuffle,
-              ),
-              TextButton(
-                style: TextButton.styleFrom(
-                  padding: const EdgeInsets.symmetric(horizontal: 6),
-                ),
-                onPressed: _orderedIds.isEmpty ? null : _shuffleWithinRange,
-                child: const Text('范围打乱'),
-              ),
-            ],
+  Widget _libraryTitle() {
+    final theme = Theme.of(context);
+    final title = _folderName ?? '收藏整理';
+    if (_selecting)
+      return Text(
+        '已选 ${_selection.length} 项',
+        maxLines: 1,
+        overflow: TextOverflow.ellipsis,
+      );
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(
+          title,
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+          style: theme.textTheme.titleMedium?.copyWith(
+            fontWeight: FontWeight.w600,
           ),
-          if (_realFolder && !_selecting)
-            SingleChildScrollView(
-              scrollDirection: Axis.horizontal,
-              child: Row(
-                children: [
-                  PopupMenuButton<FolderSort>(
-                    tooltip: '夹内排序',
-                    initialValue: _sort,
-                    itemBuilder: (_) => [
-                      for (final sort in FolderSort.values)
-                        CheckedPopupMenuItem(
-                          value: sort,
-                          checked: sort == _sort,
-                          child: Text(sort.label),
-                        ),
-                    ],
-                    onSelected: (sort) => _sortWorks(sort),
-                    child: Chip(
-                      avatar: const Icon(Icons.sort, size: 18),
-                      label: Text(_sort.label),
-                    ),
-                  ),
-                  if (!_smart && _orderedIds.length > 1)
-                    TextButton.icon(
-                      onPressed: _dragWorks,
-                      icon: const Icon(Icons.drag_handle, size: 18),
-                      label: const Text('手动排序'),
-                    ),
-                  TextButton.icon(
-                    onPressed: _coverMenu,
-                    icon: const Icon(Icons.image_outlined, size: 18),
-                    label: const Text('封面'),
-                  ),
-                ],
-              ),
+        ),
+        ValueListenableBuilder<int?>(
+          valueListenable: _scanCount,
+          builder: (_, count, child) => Text(
+            _syncing
+                ? '正在同步最新收藏'
+                : count != null
+                ? '已扫描 $count 条'
+                : _folder == null
+                ? '已索引 $_indexed 条'
+                : '${_smart ? "智能收藏夹 · " : ""}${_orderedIds.length} 件',
+            style: theme.textTheme.bodySmall?.copyWith(
+              color: theme.colorScheme.onSurfaceVariant,
             ),
-          if (_shuffleRange case final range?)
-            Text(
-              '原顺序第 ${range.first}–${range.last} 条 · ${_ids.length} 件',
-              style: textTheme.bodySmall,
-            ),
-          if (_selecting)
-            Wrap(
-              crossAxisAlignment: WrapCrossAlignment.center,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _folderOptions() => PopupMenuButton<Object>(
+    tooltip: '夹内排序与封面',
+    icon: const Icon(Icons.sort_rounded),
+    onSelected: (value) {
+      if (value is FolderSort) {
+        _sortWorks(value);
+      } else if (value == 'drag') {
+        _dragWorks();
+      } else if (value == 'cover') {
+        _coverMenu();
+      }
+    },
+    itemBuilder: (_) => [
+      for (final sort in FolderSort.values)
+        CheckedPopupMenuItem<Object>(
+          value: sort,
+          checked: sort == _sort,
+          child: Text(sort.label),
+        ),
+      const PopupMenuDivider(),
+      if (!_smart && _orderedIds.length > 1)
+        const PopupMenuItem<Object>(value: 'drag', child: Text('手动排序')),
+      const PopupMenuItem<Object>(value: 'cover', child: Text('设置封面')),
+    ],
+  );
+
+  Widget _buildActions() {
+    final theme = Theme.of(context);
+    if (_selecting)
+      return SizedBox(
+        width: double.infinity,
+        child: ColoredBox(
+          color: theme.colorScheme.surfaceContainerLow,
+          child: SingleChildScrollView(
+            scrollDirection: Axis.horizontal,
+            padding: const EdgeInsets.symmetric(horizontal: 12),
+            child: Row(
               spacing: 6,
               children: [
-                Text('已选 ${_selection.length} 项', style: textTheme.bodySmall),
-                TextButton(
+                FilledButton.tonal(
                   onPressed: _selection.isEmpty
                       ? null
                       : () => _chooseFolder(addIds: _selection.toList()),
@@ -1895,37 +2031,104 @@ class _BookmarkLibraryPageState extends State<BookmarkLibraryPage> {
                     child: const Text('从此夹移除'),
                   ),
               ],
-            )
-          else
+            ),
+          ),
+        ),
+      );
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(12, 0, 12, 6),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          LayoutBuilder(
+            builder: (context, space) {
+              final narrow =
+                  space.maxWidth < 345 ||
+                  MediaQuery.textScalerOf(context).scale(14) > 16;
+              final shuffleLabel = _shuffled ? '恢复顺序' : '打乱';
+              final shuffleIcon = Icon(
+                _shuffled ? Icons.undo_rounded : Icons.shuffle_rounded,
+                size: 20,
+              );
+              final shuffle = _ids.isEmpty && !_shuffled
+                  ? null
+                  : _toggleShuffle;
+              return Row(
+                children: [
+                  Expanded(
+                    child: FilledButton.tonalIcon(
+                      style: FilledButton.styleFrom(
+                        padding: const EdgeInsets.symmetric(horizontal: 8),
+                      ),
+                      onPressed: () => _chooseFolder(),
+                      icon: const Icon(Icons.folder_open_rounded, size: 20),
+                      label: const Text(
+                        '收藏夹',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                    ),
+                  ),
+                  if (_realFolder) _folderOptions(),
+                  if (!_realFolder)
+                    IconButton(
+                      tooltip: '新建收藏夹',
+                      onPressed: _createFolder,
+                      icon: const Icon(Icons.create_new_folder_outlined),
+                    ),
+                  const SizedBox(height: 20, child: VerticalDivider(width: 10)),
+                  if (narrow)
+                    IconButton(
+                      tooltip: shuffleLabel,
+                      onPressed: shuffle,
+                      icon: shuffleIcon,
+                    )
+                  else
+                    TextButton.icon(
+                      onPressed: shuffle,
+                      icon: shuffleIcon,
+                      label: Text(shuffleLabel),
+                    ),
+                  if (narrow)
+                    IconButton(
+                      tooltip: '范围打乱',
+                      onPressed: _orderedIds.isEmpty
+                          ? null
+                          : _shuffleWithinRange,
+                      icon: const Icon(Icons.tune_rounded),
+                    )
+                  else
+                    TextButton(
+                      onPressed: _orderedIds.isEmpty
+                          ? null
+                          : _shuffleWithinRange,
+                      child: const Text('范围打乱'),
+                    ),
+                ],
+              );
+            },
+          ),
+          if (_shuffleRange case final range?)
+            Text(
+              '原顺序第 ${range.first}–${range.last} 条 · ${_ids.length} 件',
+              style: theme.textTheme.bodySmall,
+            ),
+          if (_indexing || (!_complete && _folder == null && !_syncing))
             Row(
               children: [
                 Expanded(
-                  child: ValueListenableBuilder<int?>(
-                    valueListenable: _scanCount,
-                    builder: (context, count, _) => Text(
-                      _syncing
-                          ? '正在同步最新收藏'
-                          : (count == null
-                                ? (_folder == null
-                                      ? '已索引 $_indexed 条'
-                                      : '夹内共 ${_orderedIds.length} 件')
-                                : '已扫描 $count 条'),
-                      style: textTheme.bodySmall,
-                      overflow: TextOverflow.ellipsis,
-                    ),
+                  child: Text(
+                    _indexing ? '正在补齐旧收藏' : '部分收藏尚未索引',
+                    style: theme.textTheme.bodySmall,
+                    overflow: TextOverflow.ellipsis,
                   ),
                 ),
                 TextButton(
-                  onPressed: _indexing || _syncing ? null : _syncLatest,
-                  child: const Text('同步最新'),
+                  onPressed: _indexing
+                      ? (_pauseRequested ? null : _pauseIndex)
+                      : () => _buildIndex(),
+                  child: Text(_indexing ? '暂停' : '补齐旧收藏'),
                 ),
-                if (!_complete || _indexing)
-                  TextButton(
-                    onPressed: _indexing
-                        ? (_pauseRequested ? null : _pauseIndex)
-                        : (_syncing ? null : () => _buildIndex()),
-                    child: Text(_indexing ? '暂停' : '补齐旧收藏'),
-                  ),
               ],
             ),
         ],
@@ -1943,6 +2146,32 @@ class _BookmarkLibraryPageState extends State<BookmarkLibraryPage> {
           return const Center(child: CircularProgressIndicator());
         final artworks = snapshot.data!;
         if (artworks.isEmpty) {
+          if (!_searching &&
+              _ids.isEmpty &&
+              !_indexing &&
+              !_syncing &&
+              _message == null) {
+            if (widget._searchOnly && widget._similarSource == null)
+              return _emptyState(
+                Icons.search_off_rounded,
+                '没有匹配的作品',
+                _searchScope != null ? '试试搜全部收藏，或减少筛选条件' : '试试缩短关键词，或减少必选标签',
+              );
+            if (_realFolder)
+              return _emptyState(
+                _smart
+                    ? Icons.auto_awesome_outlined
+                    : Icons.folder_open_outlined,
+                _smart ? '暂无匹配作品' : '这个收藏夹还是空的',
+                _smart ? '可在收藏夹菜单里修改规则，或补齐旧收藏' : '在全部收藏中长按作品，即可加入这个收藏夹',
+              );
+            if (_folder == unfiledFolder)
+              return _emptyState(
+                Icons.done_all,
+                '暂无未分类作品',
+                '这里只显示尚未加入普通收藏夹的已索引作品',
+              );
+          }
           final searchMessage = _searchInputMessage();
           return Center(
             child: Text(
@@ -2035,28 +2264,57 @@ class _BookmarkLibraryPageState extends State<BookmarkLibraryPage> {
   }
 
   Widget _buildPager(int end) {
+    final theme = Theme.of(context);
     return SafeArea(
       top: false,
-      child: Row(
-        mainAxisAlignment: MainAxisAlignment.center,
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
         children: [
-          IconButton(
-            tooltip: '上一批',
-            onPressed: _start == 0
-                ? null
-                : () => setState(() => _showPage(max(_start - _pageSize, 0))),
-            icon: const Icon(Icons.chevron_left),
+          LinearProgressIndicator(
+            value: end / _ids.length,
+            minHeight: 2,
+            backgroundColor: theme.colorScheme.surfaceContainerHighest,
           ),
-          TextButton(
-            onPressed: _jump,
-            child: Text('${_start + 1}–$end / ${_ids.length}'),
-          ),
-          IconButton(
-            tooltip: '下一批',
-            onPressed: end == _ids.length
-                ? null
-                : () => setState(() => _showPage(end)),
-            icon: const Icon(Icons.chevron_right),
+          Row(
+            mainAxisAlignment: MainAxisAlignment.spaceEvenly,
+            children: [
+              IconButton(
+                tooltip: '上一批',
+                onPressed: _start == 0
+                    ? null
+                    : () =>
+                          setState(() => _showPage(max(_start - _pageSize, 0))),
+                icon: const Icon(Icons.chevron_left),
+              ),
+              Flexible(
+                child: Tooltip(
+                  message: '跳转到指定位置',
+                  child: TextButton(
+                    onPressed: _jump,
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Flexible(
+                          child: Text(
+                            '${_start + 1}–$end / ${_ids.length}',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                        ),
+                        const Icon(Icons.arrow_drop_down, size: 20),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+              IconButton(
+                tooltip: '下一批',
+                onPressed: end == _ids.length
+                    ? null
+                    : () => setState(() => _showPage(end)),
+                icon: const Icon(Icons.chevron_right),
+              ),
+            ],
           ),
         ],
       ),

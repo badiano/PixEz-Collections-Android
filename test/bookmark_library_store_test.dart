@@ -1951,9 +1951,19 @@ void main() {
     expect(find.byType(WaterfallFlow), findsOneWidget);
     expect(tester.takeException(), isNull);
 
+    expect(find.text('收藏夹'), findsOneWidget);
+    expect(find.byTooltip('跳转到指定位置'), findsOneWidget);
+    await tester.binding.setSurfaceSize(const pixez_ui.Size(320, 640));
+    await tester.pump();
+    expect(find.byTooltip('范围打乱'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+    await tester.binding.setSurfaceSize(const pixez_ui.Size(393, 800));
+    await tester.pump();
     await tester.tap(find.byTooltip('多选'));
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 500));
+    expect(find.text('已选 0 项'), findsOneWidget);
+    expect(find.text('范围打乱'), findsNothing);
     await tester.tap(find.byType(pixez_ui.Checkbox).first);
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 500));
@@ -1983,7 +1993,13 @@ void main() {
       for (
         var n = 0;
         n < 100 &&
-            find.byType(pixez_ui.LinearProgressIndicator).evaluate().isNotEmpty;
+            find
+                .byWidgetPredicate(
+                  (w) =>
+                      w is pixez_ui.LinearProgressIndicator && w.value == null,
+                )
+                .evaluate()
+                .isNotEmpty;
         n++
       ) {
         await Future<void>.delayed(const Duration(milliseconds: 20));
@@ -2181,6 +2197,14 @@ void main() {
     expect(tester.takeException(), isNull);
 
     await tester.runAsync(() async {
+      await _waitFor(tester, find.text('这个收藏夹还是空的'));
+      expect(find.byTooltip('夹内排序与封面'), findsOneWidget);
+      await tester.tap(find.byTooltip('夹内排序与封面'));
+      await _waitFor(tester, find.text('设置封面'));
+      await tester.pump(const Duration(milliseconds: 500));
+      await tester.binding.handlePopRoute();
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 500));
       await store.createFolder('第二个收藏夹');
       await tester.tap(find.text('收藏夹'));
       await _waitFor(tester, find.text('调整收藏夹顺序'));
