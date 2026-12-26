@@ -97,6 +97,9 @@ class _BookmarkLibraryPageState extends State<BookmarkLibraryPage> {
   final _scanCount = ValueNotifier<int?>(null);
   late final _searchInput = TextEditingController();
   Timer? _searchTimer;
+  Discovery? _similar;
+  final _requiredTags = <String>{};
+  bool _multiple = false;
   bool _searching = false;
   bool _searchAll = false;
   BookmarkSearchMode _searchMode = BookmarkSearchMode.artworks;
@@ -274,9 +277,19 @@ class _BookmarkLibraryPageState extends State<BookmarkLibraryPage> {
         });
         return;
       }
-      final ids = source != null
-          ? (await _library.discover(source: source)).similar
-          : author == null
+      if (source != null) {
+        final data = await _library.discover(source: source);
+        if (!mounted || request != _orderRequest) return;
+        setState(() {
+          _message = null;
+          _similar = data;
+          _requiredTags.retainAll(data.shared.keys);
+          if (data.shared.length < 2) _multiple = false;
+          _filterSimilar(force: true);
+        });
+        return;
+      }
+      final ids = author == null
           ? await _library.searchArtworkIds(query, folderId: folder)
           : await _library.authorArtworkIds(author.id, folderId: folder);
       if (!mounted || request != _orderRequest) return;
@@ -618,7 +631,7 @@ class _BookmarkLibraryPageState extends State<BookmarkLibraryPage> {
       }
       final times = await _library.snapshots();
       if (!mounted) return;
-      final selected = await showModalBottomSheet<int>(
+      final selected = await showModalBottomSheet<({int time, bool export})>(
         context: context,
         showDragHandle: true,
         builder: (ctx) => SafeArea(
@@ -644,8 +657,15 @@ class _BookmarkLibraryPageState extends State<BookmarkLibraryPage> {
                         times[i],
                       ).toString().split('.').first,
                     ),
-                    trailing: const Text('查看与合并'),
-                    onTap: () => Navigator.pop(ctx, times[i]),
+                    subtitle: const Text('查看与合并'),
+                    trailing: IconButton(
+                      tooltip: '导出此快照',
+                      icon: const Icon(Icons.file_download_outlined),
+                      onPressed: () =>
+                          Navigator.pop(ctx, (time: times[i], export: true)),
+                    ),
+                    onTap: () =>
+                        Navigator.pop(ctx, (time: times[i], export: false)),
                   ),
                 ),
               ),
@@ -653,7 +673,8 @@ class _BookmarkLibraryPageState extends State<BookmarkLibraryPage> {
           ),
         ),
       );
-      if (selected != null && mounted) await _backup(true, snapshot: selected);
+      if (selected != null && mounted)
+        await _backup(!selected.export, snapshot: selected.time);
     } catch (_) {
       if (mounted) setState(() => _message = '自动备份读取失败。');
     }
@@ -681,12 +702,18 @@ class _BookmarkLibraryPageState extends State<BookmarkLibraryPage> {
         if (!mounted) return;
         await _loadOrder();
       } else {
+        final contents = snapshot == null
+            ? await _library.exportBackup()
+            : await _library.readSnapshot(snapshot);
+        if (!mounted) return;
+        final time = snapshot == null
+            ? DateTime.now().millisecondsSinceEpoch
+            : snapshot ~/ 1000;
         final uri = await SAFPlugin.createFile(
-          'pixez-collections-${widget.accountId}-${DateTime.now().millisecondsSinceEpoch}.json',
+          'pixez-collections-${widget.accountId}-$time.json',
           'application/json',
         );
         if (uri == null) return;
-        final contents = await _library.exportBackup();
         await SAFPlugin.writeUri(
           uri,
           Uint8List.fromList(utf8.encode(contents)),
@@ -1484,7 +1511,12 @@ class _BookmarkLibraryPageState extends State<BookmarkLibraryPage> {
                 _scheduleSearch(_searchInput.text);
               },
             ),
-          if (search) _buildSearchStatus() else if (!similar) _buildActions(),
+          if (search)
+            _buildSearchStatus()
+          else if (!similar)
+            _buildActions()
+          else if (_similar?.shared.isNotEmpty == true)
+            _similarControls(_similar!),
           if (_tagSuggestions.isNotEmpty) _buildTagSuggestions(),
           if (_indexing || _syncing || _searching || _grouping)
             const LinearProgressIndicator(),
@@ -1506,6 +1538,66 @@ class _BookmarkLibraryPageState extends State<BookmarkLibraryPage> {
           if (_ids.isNotEmpty) _buildPager(end),
         ],
       ),
+    );
+  }
+
+  void _filterSimilar({bool force = false}) {
+    final ids = _similar!.matchingSimilar(_requiredTags, multiple: _multiple);
+    _orderedIds = ids;
+    _ids = _shuffled ? (ids.toList()..shuffle()) : ids;
+    _showPage(0, force: force);
+  }
+
+  Widget _similarControls(Discovery data) {
+    final filtered = _requiredTags.isNotEmpty || _multiple;
+    return Row(
+      children: [
+        if (filtered)
+          IconButton(
+            tooltip: '清空相似筛选',
+            icon: const Icon(Icons.filter_alt_off_outlined),
+            onPressed: () => setState(() {
+              _requiredTags.clear();
+              _multiple = false;
+              _filterSimilar();
+            }),
+          ),
+        Expanded(
+          child: SingleChildScrollView(
+            scrollDirection: Axis.horizontal,
+            padding: const EdgeInsets.symmetric(horizontal: 10),
+            child: Row(
+              spacing: 8,
+              children: [
+                if (!filtered) const Text('共同标签'),
+                if (data.shared.length >= 2)
+                  FilterChip(
+                    label: const Text('至少 2 个'),
+                    selected: _multiple,
+                    onSelected: (v) => setState(() {
+                      _multiple = v;
+                      _filterSimilar();
+                    }),
+                  ),
+                for (final e in data.shared.entries)
+                  FilterChip(
+                    label: Text('${e.key} · ${e.value.length}'),
+                    selected: _requiredTags.contains(e.key),
+                    tooltip: '所选标签需全部匹配',
+                    onSelected: (v) => setState(() {
+                      if (v) {
+                        _requiredTags.add(e.key);
+                      } else {
+                        _requiredTags.remove(e.key);
+                      }
+                      _filterSimilar();
+                    }),
+                  ),
+              ],
+            ),
+          ),
+        ),
+      ],
     );
   }
 
@@ -1651,7 +1743,11 @@ class _BookmarkLibraryPageState extends State<BookmarkLibraryPage> {
   String? _searchInputMessage() {
     if (!widget._searchOnly) return null;
     if (widget._similarSource != null && _ids.isEmpty && _message == null)
-      return '暂无共享相关标签的作品，可先补齐旧收藏';
+      return _searching
+          ? '正在查找相似收藏…'
+          : _requiredTags.isNotEmpty || _multiple
+          ? '没有同时符合条件的作品，试试减少筛选标签'
+          : '暂无共享相关标签的作品，可先补齐旧收藏';
     if (_message != null) return '';
     return _ids.isEmpty ? '已索引的收藏中没有匹配结果' : '找到的作品暂时无法显示';
   }

@@ -832,7 +832,14 @@ void main() {
       ]);
       final d = await db.discover();
       expect(d.folders.map((f) => f.count), [7, 3]);
-      final ids = (await db.discover(source: 1)).similar;
+      final matches = await db.discover(source: 1);
+      final ids = matches.similar;
+      expect(matches.shared.length, 2);
+      expect(matches.matchingSimilar({}, multiple: true), [9]);
+      expect(matches.matchingSimilar(matches.shared.keys.toSet()), [9]);
+      expect(matches.matchingSimilar({'蓝天'}), [9, 8, 7, 6, 5, 4]);
+      expect(matches.matchingSimilar({'未知'}), isEmpty);
+      expect(matches.matchingSimilar({}), ids);
       expect(ids.take(2), [9, 2]);
       expect(ids, hasLength(7));
       expect(ids, isNot(contains(1)));
@@ -1960,6 +1967,12 @@ void main() {
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 500));
     expect(find.byType(IllustCard), findsOneWidget);
+    await tester.tap(find.text('冬景 · 1'));
+    await tester.pump();
+    expect(find.byTooltip('清空相似筛选'), findsOneWidget);
+    await tester.tap(find.byTooltip('清空相似筛选'));
+    await tester.pump();
+    expect(find.byTooltip('清空相似筛选'), findsNothing);
     await tester.binding.handlePopRoute();
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 500));
@@ -1985,6 +1998,32 @@ void main() {
       await _waitFor(tester, find.text('查看与合并'));
     });
     await tester.pump();
+    await tester.pump(const Duration(milliseconds: 500));
+    const channel = MethodChannel('com.perol.dev/saf');
+    String? exported;
+    messenger.setMockMethodCallHandler(channel, (call) async {
+      if (call.method == 'createFile') return 'content://test/backup';
+      if (call.method == 'writeUri')
+        exported = utf8.decode((call.arguments['data'] as List).cast<int>());
+      return null;
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+    await tester.runAsync(() async {
+      final expected = await store.readSnapshot(
+        (await store.snapshots()).first,
+      );
+      await tester.tap(find.byTooltip('导出此快照').first);
+      await _waitFor(tester, find.text('已导出备份'));
+      expect(exported, expected);
+    });
+    await tester.pump(const Duration(milliseconds: 500));
+    await tester.tap(find.byTooltip('更多').first);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 500));
+    await tester.runAsync(() async {
+      await tester.tap(find.text('自动备份'));
+      await _waitFor(tester, find.text('查看与合并'));
+    });
     await tester.pump(const Duration(milliseconds: 500));
     await tester.runAsync(() async {
       await tester.tap(find.text('查看与合并').first);

@@ -63,6 +63,12 @@ object Safer {
         requestCode: Int, resultCode: Int,
         data: Intent?
     ) {
+        if (requestCode != CREATE_FILE_CODE && requestCode != OPEN_FILE_CODE) return
+        if (resultCode == Activity.RESULT_CANCELED) {
+            pendingResult?.success(null)
+            pendingResult = null
+            return
+        }
         if (resultCode == Activity.RESULT_OK) {
             when (requestCode) {
                 CREATE_FILE_CODE -> {
@@ -98,7 +104,7 @@ object Safer {
 
     fun Activity.writeUri(uri: Uri, byteArray: ByteArray) {
         try {
-            contentResolver.openFileDescriptor(uri, "wt")?.use {
+            checkNotNull(contentResolver.openFileDescriptor(uri, "wt")).use {
                 FileOutputStream(it.fileDescriptor).use {
                     it.write(byteArray)
                 }

@@ -1173,7 +1173,7 @@ class BookmarkLibraryStore {
       source: source,
       rows: await _tagRows(db),
       aliases: await customAliases(),
-      rules: (await smartRules()).values.toList(),
+      rules: source == null ? (await smartRules()).values.toList() : <String>[],
     ));
   }
 
@@ -1814,7 +1814,26 @@ TagPreviewIndex _buildPreview(
 typedef Discovery = ({
   List<({String tag, int count})> folders,
   List<int> similar,
+  Map<String, Set<int>> shared,
 });
+
+extension SimilarFilter on Discovery {
+  List<int> matchingSimilar(Set<String> requiredTags, {bool multiple = false}) {
+    if (requiredTags.isEmpty && !multiple) return similar;
+    final filters = [
+      for (final tag in requiredTags) shared[tag] ?? const <int>{},
+    ];
+    return [
+      for (final id in similar)
+        if (filters.every((ids) => ids.contains(id)) &&
+            (!multiple ||
+                filters.length >= 2 ||
+                shared.values.where((ids) => ids.contains(id)).take(2).length ==
+                    2))
+          id,
+    ];
+  }
+}
 
 Discovery _discover(
   ({
@@ -1873,6 +1892,7 @@ Discovery _discover(
         for (final k in keys.take(12)) (tag: names[k]!, count: count[k]!),
       ],
       similar: <int>[],
+      shared: <String, Set<int>>{},
     );
   }
   final seed = byWork[input.source] ?? <String>{};
@@ -1880,11 +1900,15 @@ Discovery _discover(
     for (final k in seed) k: 1 + log((byWork.length + 1) / (count[k]! + 1)),
   };
   final scores = <int, double>{};
+  final shared = <String, Set<int>>{};
   for (final e in byWork.entries) {
     if (e.key == input.source || e.value.isEmpty) continue;
     double score = 0;
     for (final t in e.value) {
-      score += weights[t] ?? 0;
+      final weight = weights[t];
+      if (weight == null) continue;
+      score += weight;
+      (shared[names[t] ?? t] ??= <int>{}).add(e.key);
     }
     if (score > 0) scores[e.key] = score / sqrt(e.value.length + 2);
   }
@@ -1893,5 +1917,11 @@ Discovery _discover(
       final d = scores[b]!.compareTo(scores[a]!);
       return d == 0 ? b.compareTo(a) : d;
     });
-  return (folders: <({String tag, int count})>[], similar: ids);
+  final tags = shared.keys.toList()
+    ..sort((a, b) => shared[b]!.length.compareTo(shared[a]!.length));
+  return (
+    folders: <({String tag, int count})>[],
+    similar: ids,
+    shared: {for (final tag in tags) tag: shared[tag]!},
+  );
 }
