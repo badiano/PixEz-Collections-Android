@@ -94,7 +94,7 @@ abstract class _IllustStoreBase with Store {
         }
       }
     }
-    if (illusts != null) {
+    if (!Platform.isAndroid && illusts != null) {
       try {
         History.insertIllust(illusts!);
       } catch (e) {}

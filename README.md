@@ -12,6 +12,12 @@
 
 从 v13 起，应用启动和回到前台时会自动检查公开发行版，成功检查后 6 小时内不重复提醒。也可以在「更多 → 收藏版更新」随时检查，包括曾跳过的版本。点「下载更新」后可查看进度或取消。首次更新时请按系统提示允许此来源安装应用，并在安装界面确认。更新检查不会上传收藏内容、浏览记录或 Pixiv 凭据。
 
+## v32 首页浏览兴趣分级
+
+「为你推荐」在下次刷新时使用本机详情页的前台停留档位。新打开的作品不足 3 秒只记历史和去重，满 3 秒轻度加权，满 12 秒提高到轻度的 3 倍基础权重，再按时间和顺序衰减。收藏仍决定长期偏好，已纳入收藏的同一件作品不再重复计入浏览兴趣。隐藏的作品和已选择减少推荐的作者不贡献近期浏览加分。
+
+仅当前选中的 Android 详情页计时。预加载、切到后台或详情页被其他路由盖住时不计时。短暂重开不会覆盖已有的深度浏览时间。旧记录按轻度处理。档位随本机浏览记录保存，不上传。可在「为你推荐 → 偏好」关闭「根据近期浏览调整排序」，保留去重。
+
 ## v31 推荐反馈与作者搜索
 
 长按「为你推荐」中的作品，隐藏作品或调整作者推荐后可立即撤销。在「偏好 → 推荐反馈」按名称或 ID 查找、勾选要恢复的作品或作者，点「选好」再「应用并刷新」。旧记录只显示 ID。新记录的作品标题、作者名仅保存在本机对应账号下。恢复只解除所选限制，其他筛选仍有效。
@@ -136,8 +142,8 @@ v15 将智能收藏夹的标签别名用于作品、小说的标签搜索、收�
 
 1. 准备 Flutter、Android SDK、Rust 和 Android ARM64 编译目标。在本机 Gradle 用户配置里设置 `pixezLibraryBuild=true`。
 2. 执行 `flutter pub get --no-example --enforce-lockfile`，再分别在 `plugins/rhttp/rhttp` 和项目根目录运行 `dart run build_runner build`。
-3. 运行 `flutter test test/collection_update_test.dart test/collection_migration_test.dart test/bookmark_library_store_test.dart`。使用原安装包对应的本机签名环境执行 `flutter build apk --release --target-platform android-arm64 --split-per-abi --dart-define=COLLECTIONS_VERSION=31`。收藏版沿用最初测试安装时的本机 debug 签名，换密钥后无法覆盖安装。
-4. 后续发布同步递增 Gradle 中的收藏版版本号、版本名和上述版本参数。核对应用 ID、版本号和签名证书后再上传到 GitHub Releases。使用 `v13` 这样的整数标签，先执行 `dart tool/create_collection_manifest.dart 31 PixEz-Collections-v31-arm64.apk notes.md`（第三个参数为发布说明文件），同时上传 APK 和生成的 `collections.json` 并设为最新正式版。发布后用 `dart tool/verify_collection_release.dart 31` 从公开地址下载，验证版本与 SHA-256。请勿上传密钥或包含本机登录信息的文件。
+3. 运行 `flutter test test/collection_update_test.dart test/collection_migration_test.dart test/bookmark_library_store_test.dart`。使用原安装包对应的本机签名环境执行 `flutter build apk --release --target-platform android-arm64 --split-per-abi --dart-define=COLLECTIONS_VERSION=32`。收藏版沿用最初测试安装时的本机 debug 签名，换密钥后无法覆盖安装。
+4. 后续发布同步递增 Gradle 中的收藏版版本号、版本名和上述版本参数。核对应用 ID、版本号和签名证书后再上传到 GitHub Releases。使用 `v13` 这样的整数标签，先执行 `dart tool/create_collection_manifest.dart 32 PixEz-Collections-v32-arm64.apk notes.md`（第三个参数为发布说明文件），同时上传 APK 和生成的 `collections.json` 并设为最新正式版。发布后用 `dart tool/verify_collection_release.dart 32` 从公开地址下载，验证版本与 SHA-256。请勿上传密钥或包含本机登录信息的文件。
 
 ---
 

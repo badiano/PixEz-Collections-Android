@@ -266,21 +266,25 @@ class HomeInterests {
 
   // History records real time. Bookmark position is the only available
   // recency signal for saves, as artwork publication dates can be years off.
-  void addViews(
-    List<({int id, int author, List<String> tags, int time})> views, {
-    DateTime? now,
-  }) {
+  void addViews(List<TimedView> views, {DateTime? now}) {
     final current = (now ?? DateTime.now()).millisecondsSinceEpoch;
-    final times = <int, int>{};
+    final samples = <int, TimedView>{};
     for (final view in views) {
-      times.putIfAbsent(view.id, () => view.time);
+      samples.putIfAbsent(view.id, () => view);
     }
     add(
       views.map((v) => (id: v.id, author: v.author, tags: v.tags)),
       bookmarks: false,
       ageWeight: (id) {
-        final days = max(0, current - times[id]!) / Duration.millisecondsPerDay;
-        return days >= 60 ? 0.0 : pow(.5, days / 7).toDouble();
+        final view = samples[id]!;
+        if (view.level == 0 ||
+            memory?.hidden.contains(id) == true ||
+            memory?.less.contains(view.author) == true)
+          return 0;
+        final days = max(0, current - view.time) / Duration.millisecondsPerDay;
+        return days >= 60
+            ? 0.0
+            : (view.level >= 2 ? .60 : .20) * pow(.5, days / 7).toDouble();
       },
     );
   }
@@ -293,6 +297,7 @@ class HomeInterests {
     final authors = bookmarks ? _authors : _recentAuthors;
     final tags = bookmarks ? _tags : _recentTags;
     if (bookmarks) _top = null;
+    var positive = 0;
     for (final (index, item) in samples.indexed) {
       if (bookmarks) {
         if (saved(item.id)) continue;
@@ -302,8 +307,9 @@ class HomeInterests {
       }
       final weight = bookmarks
           ? 0.35 + 3.65 / (1 + index / 80)
-          : (ageWeight?.call(item.id) ?? 1.0) / (1 + index / 20);
+          : (ageWeight?.call(item.id) ?? 1.0) / (1 + positive / 20);
       if (weight <= 0) continue;
+      positive++;
       authors[item.author] = (authors[item.author] ?? 0) + weight;
       final counted = <String>{};
       for (final label in item.tags) {

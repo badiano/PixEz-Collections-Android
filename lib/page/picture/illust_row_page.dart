@@ -14,6 +14,7 @@
  *
  */
 
+import 'package:pixez/page/picture/reading_session.dart';
 import 'package:pixez/component/scroll_speed.dart';
 import 'package:bot_toast/bot_toast.dart';
 import 'package:easy_refresh/easy_refresh.dart';
@@ -302,7 +303,7 @@ class _IllustRowPageState extends State<IllustRowPage>
           return Container(
             child: Stack(
               children: [
-                _buildContent(context, _illustStore.illusts),
+                trackReading(_illustStore.illusts, _buildContent(context, _illustStore.illusts)),
                 _buildAppbar(),
               ],
             ),

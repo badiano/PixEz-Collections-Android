@@ -60,6 +60,14 @@ final String ctitle = "title";
 final String cuser_name = "user_name";
 final String ctime = "time";
 
+typedef TimedView = ({
+  int id,
+  int author,
+  List<String> tags,
+  int time,
+  int level,
+});
+
 class IllustPersistProvider {
   late Database db;
 
@@ -91,11 +99,12 @@ create table $tableIllustPersist (
     String path = join(databasesPath, 'illustpersist.db');
     db = await openDatabase(
       path,
-      version: 3,
+      version: 4,
       onCreate: (Database db, int version) async {
         var batch = db.batch();
         _createTableV2(batch);
         _addRecommendationFields(batch);
+        _addReadingFields(batch);
         await batch.commit();
       },
       onUpgrade: (db, oldVersion, newVersion) async {
@@ -104,8 +113,66 @@ create table $tableIllustPersist (
           _updateTableV1ToV2(batch);
         }
         if (oldVersion < 3) _addRecommendationFields(batch);
+        if (oldVersion < 4) _addReadingFields(batch);
         await batch.commit();
       },
+    );
+  }
+
+  void _addReadingFields(Batch batch) {
+    batch.execute('ALTER TABLE $tableIllustPersist ADD reading_level INTEGER');
+    batch.execute('ALTER TABLE $tableIllustPersist ADD interest_time INTEGER');
+    batch.execute(
+      'CREATE INDEX history_artwork_viewer ON $tableIllustPersist(illust_id,viewer_id)',
+    );
+  }
+
+  // Preserve the strongest signal of the last week without renewing its age
+  // on a brief revisit. A delayed timer cannot recreate a deleted row.
+  Future<void> beginReading(
+    IllustPersist view,
+    int? viewer,
+    List<String> tags,
+  ) async {
+    await db.transaction((txn) async {
+      final rows = await txn.query(
+        tableIllustPersist,
+        where: 'illust_id = ? AND viewer_id IS ?',
+        whereArgs: [view.illustId, viewer],
+        orderBy: 'time DESC',
+        limit: 1,
+      );
+      final old = rows.firstOrNull;
+      if (old != null && (old[ctime] as int) > view.time) return;
+      await txn.insert(tableIllustPersist, {
+        ...view.toJson(),
+        cid: old?[cid],
+        'viewer_id': viewer,
+        'viewed_tags': tags.join('\n'),
+        'reading_level': old == null ? 0 : old['reading_level'] ?? 1,
+        'interest_time': old?['interest_time'] ?? old?[ctime] ?? view.time,
+      }, conflictAlgorithm: ConflictAlgorithm.replace);
+    });
+  }
+
+  Future<void> promoteReading(
+    int artwork,
+    int? viewer,
+    int started,
+    int level,
+  ) async {
+    await db.update(
+      tableIllustPersist,
+      {'reading_level': level, 'interest_time': started},
+      where:
+          'illust_id = ? AND viewer_id IS ? AND time = ? AND (reading_level <= ? OR interest_time <= ?)',
+      whereArgs: [
+        artwork,
+        viewer,
+        started,
+        level,
+        started - const Duration(days: 7).inMilliseconds,
+      ],
     );
   }
 
@@ -135,15 +202,25 @@ create table $tableIllustPersist (
   }) async {
     final views = await timedRecentViews(viewer, includeLegacy: includeLegacy);
     return [
-      for (final row in views) (id: row.id, author: row.author, tags: row.tags),
+      for (final row in views)
+        if (row.level > 0) (id: row.id, author: row.author, tags: row.tags),
     ];
   }
 
-  Future<List<({int id, int author, List<String> tags, int time})>>
-  timedRecentViews(int viewer, {required bool includeLegacy}) async {
+  Future<List<TimedView>> timedRecentViews(
+    int viewer, {
+    required bool includeLegacy,
+  }) async {
     final rows = await db.query(
       tableIllustPersist,
-      columns: [cillust_id, cuser_id, 'viewed_tags', ctime],
+      columns: [
+        cillust_id,
+        cuser_id,
+        'viewed_tags',
+        ctime,
+        'reading_level',
+        'interest_time',
+      ],
       where: includeLegacy
           ? 'viewer_id = ? OR viewer_id IS NULL'
           : 'viewer_id = ?',
@@ -156,7 +233,8 @@ create table $tableIllustPersist (
         (
           id: row[cillust_id] as int,
           author: row[cuser_id] as int,
-          time: row[ctime] as int,
+          time: (row['interest_time'] ?? row[ctime]) as int,
+          level: row['reading_level'] as int? ?? 1,
           tags: (row['viewed_tags'] as String?)?.split('\n') ?? <String>[],
         ),
     ];

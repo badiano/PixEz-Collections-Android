@@ -1,3 +1,4 @@
+import 'package:pixez/page/picture/reading_session.dart';
 import 'dart:convert';
 import 'package:pixez/page/search/alias_page.dart';
 import 'package:pixez/component/scroll_speed.dart';
@@ -46,6 +47,182 @@ void main() {
     await database.close();
     await databaseFactory.deleteDatabase(path);
   });
+
+  testWidgets('only selected foreground detail time counts, then stops', (
+    tester,
+  ) async {
+    final levels = <int>[];
+    final work = _artwork(321);
+    tester.binding.handleAppLifecycleStateChanged(
+      pixez_ui.AppLifecycleState.resumed,
+    );
+    final selection = pixez_ui.ValueNotifier<bool>(false);
+    addTearDown(selection.dispose);
+    final view = _navigationApp(
+      pixez_ui.ValueListenableBuilder<bool>(
+        valueListenable: selection,
+        builder: (_, selected, child) => pixez_ui.Scaffold(
+          body: ArtworkSelection(
+            selected: selected,
+            child: ReadingSession(
+              work: work,
+              onLevel: levels.add,
+              child: const pixez_ui.Text('artwork'),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpWidget(view);
+    await tester.pumpAndSettle();
+    await tester.pump(const Duration(seconds: 15));
+    expect(levels, isEmpty);
+    selection.value = true;
+    await tester.pump();
+    await tester.pump(const Duration(seconds: 2));
+    expect(levels, [0]);
+    tester.binding.handleAppLifecycleStateChanged(
+      pixez_ui.AppLifecycleState.paused,
+    );
+    await tester.pump(const Duration(seconds: 25));
+    expect(levels, [0]);
+    tester.binding.handleAppLifecycleStateChanged(
+      pixez_ui.AppLifecycleState.resumed,
+    );
+    await tester.pump(const Duration(seconds: 1));
+    expect(levels, [0, 1]);
+    final context = tester.element(find.text('artwork'));
+    pixez_ui.showDialog<void>(
+      context: context,
+      builder: (_) => const pixez_ui.AlertDialog(title: pixez_ui.Text('pause')),
+    );
+    await tester.pumpAndSettle();
+    await tester.pump(const Duration(seconds: 20));
+    expect(levels, [0, 1]);
+    pixez_ui.Navigator.pop(tester.element(find.text('pause')));
+    await tester.pumpAndSettle();
+    await tester.pump(const Duration(seconds: 10));
+    await tester.pump(const Duration(minutes: 3));
+    expect(levels, [0, 1, 2]);
+    selection.value = false;
+    await tester.pump();
+    selection.value = true;
+    await tester.pump();
+    await tester.pump(const Duration(seconds: 2));
+    selection.value = false;
+    await tester.pump();
+    await tester.pump(const Duration(seconds: 25));
+    expect(levels, [0, 1, 2, 0]);
+  });
+
+  test(
+    'interest tiers favor deliberate views, preserve de-duplication and avoid double counting',
+    () {
+      final memory = FeedMemory(3201)
+        ..fresh = true
+        ..hidden.add(15)
+        ..less.add(16);
+      final profile = HomeInterests()..memory = memory;
+      profile.add([
+        (id: 14, author: 14, tags: ['收藏']),
+      ], bookmarks: true);
+      final time = DateTime.now().millisecondsSinceEpoch;
+      final tags = ['速览', '浏览', '深读', '收藏', '隐藏', '负反馈'];
+      profile.addViews([
+        for (final (i, tag) in tags.indexed)
+          (
+            id: i + 11,
+            author: i + 11,
+            tags: [tag],
+            time: time,
+            level: i < 2 ? i : 2,
+          ),
+      ]);
+      expect(profile.viewedTopics, ['深读', '浏览']);
+      Illusts art(int id, String tag) => _artwork(id)
+        ..isBookmarked = false
+        ..user.id = id
+        ..tags = [Tags(name: tag)];
+      expect(profile.rank([art(11, '速览')], {}, 1), isEmpty);
+      final works = [
+        for (final (i, tag) in tags.take(4).indexed) art(i + 100, tag),
+      ];
+      expect(profile.rank(works, {}, 4).map((w) => w.id), [103, 102, 101, 100]);
+      memory.useRecent = false;
+      expect(profile.rank(works, {}, 4).map((w) => w.id), [103, 100, 101, 102]);
+    },
+  );
+
+  test(
+    'v3 history migration, quick revisits, account isolation and stale timers',
+    () async {
+      final path = '$temporaryPath/illustpersist.db';
+      final db = await databaseFactory.openDatabase(
+        path,
+        options: OpenDatabaseOptions(
+          version: 3,
+          onCreate: (db, _) async {
+            await db.execute(
+              'CREATE TABLE illustpersist (id INTEGER PRIMARY KEY, illust_id INTEGER, user_id INTEGER, picture_url TEXT, title TEXT, user_name TEXT, time INTEGER, viewer_id INTEGER, viewed_tags TEXT)',
+            );
+            await db.insert('illustpersist', {
+              'illust_id': 1,
+              'time': 123,
+              'user_id': 55,
+              'viewer_id': 88,
+              'viewed_tags': 'legacy',
+              'picture_url': '',
+            });
+          },
+        ),
+      );
+      await db.close();
+      final history = IllustPersistProvider();
+      await history.open();
+      try {
+        Future<TimedView> latest(int viewer) async =>
+            (await history.timedRecentViews(
+              viewer,
+              includeLegacy: false,
+            )).first;
+        Future<void> open(int viewer, int time) => history.beginReading(
+          IllustPersist(
+            illustId: 2,
+            userId: 55,
+            pictureUrl: '',
+            time: time,
+            title: '',
+            userName: '',
+          ),
+          viewer,
+          ['sea'],
+        );
+        expect((await latest(88)).level, 1);
+        await open(88, 1000);
+        expect((await latest(88)).level, 0);
+        await history.promoteReading(2, 88, 1000, 2);
+        await open(88, 2000);
+        await history.promoteReading(2, 88, 2000, 1);
+        expect((await latest(88)).level, 2);
+        expect((await latest(88)).time, 1000);
+        await open(89, 3000);
+        expect((await latest(89)).level, 0);
+        expect((await latest(88)).level, 2);
+        await open(89, 4000);
+        await history.promoteReading(2, 89, 3000, 2);
+        expect((await latest(89)).level, 0);
+        await history.deleteAll();
+        await history.promoteReading(2, 89, 4000, 2);
+        expect(
+          await history.timedRecentViews(89, includeLegacy: false),
+          isEmpty,
+        );
+      } finally {
+        await history.close();
+        await databaseFactory.deleteDatabase(path);
+      }
+    },
+  );
 
   test('home reserve is bounded, expires and rechecks feedback', () {
     final memory = FeedMemory(3001);
@@ -123,13 +300,21 @@ void main() {
             id: 100 + i,
             author: 100 + i,
             tags: ['海'],
+            level: 2,
             time: now.subtract(const Duration(days: 35)).millisecondsSinceEpoch,
           ),
-        (id: 200, author: 200, tags: ['冬'], time: now.millisecondsSinceEpoch),
+        (
+          id: 200,
+          author: 200,
+          tags: ['冬'],
+          level: 2,
+          time: now.millisecondsSinceEpoch,
+        ),
         (
           id: 201,
           author: 201,
           tags: ['过期'],
+          level: 2,
           time: now.subtract(const Duration(days: 60)).millisecondsSinceEpoch,
         ),
       ], now: now);

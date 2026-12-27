@@ -14,6 +14,7 @@
  *
  */
 
+import 'package:pixez/page/picture/reading_session.dart';
 import 'package:pixez/component/scroll_speed.dart';
 import 'dart:io';
 
@@ -345,7 +346,7 @@ class _IllustVerticalPageState extends State<IllustVerticalPage>
               return Container(
                 child: Stack(
                   children: [
-                    _buildContent(context, _illustStore.illusts),
+                    trackReading(_illustStore.illusts, _buildContent(context, _illustStore.illusts)),
                     _buildAppbar(),
                   ],
                 ),

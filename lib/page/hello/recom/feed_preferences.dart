@@ -246,7 +246,7 @@ class _FeedPreferencesState extends State<FeedPreferences> {
                       contentPadding: EdgeInsets.zero,
                       title: const Text('根据近期浏览调整排序'),
                       subtitle: const Text(
-                        '浏览影响每 7 天减半，满 60 天不再加权。关闭后仍保留去重设置。',
+                        '详情页前台停留不足 3 秒仅去重，满 3 秒轻度加权，满 12 秒提高权重。每 7 天减半，满 60 天失效。关闭后仍去重。',
                       ),
                       value: useRecent,
                       onChanged: (v) => setState(() => useRecent = v),

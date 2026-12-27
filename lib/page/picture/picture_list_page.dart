@@ -14,6 +14,7 @@
  *
  */
 
+import 'package:pixez/page/picture/reading_session.dart';
 import 'package:flutter/gestures.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_mobx/flutter_mobx.dart';
@@ -43,6 +44,7 @@ class PictureListPage extends StatefulWidget {
 class _PictureListPageState extends State<PictureListPage> {
   late PageController _pageController;
   late int nowPosition;
+  late int _selected;
   late LightingStore? _lightingStore;
   late List<IllustStore> _iStores;
   late IllustStore _store;
@@ -54,6 +56,7 @@ class _PictureListPageState extends State<PictureListPage> {
     _iStores = widget.iStores;
     _lightingStore = widget.lightingStore;
     nowPosition = _iStores.indexOf(_store);
+    _selected = nowPosition;
     _pageController = PageController(initialPage: nowPosition);
     super.initState();
   }
@@ -84,6 +87,7 @@ class _PictureListPageState extends State<PictureListPage> {
           ),
           child: PageView.builder(
             controller: _pageController,
+            onPageChanged: (index) => setState(() => _selected = index),
             physics: userSetting.swipeChangeArtwork
                 ? null
                 : NeverScrollableScrollPhysics(),
@@ -99,17 +103,20 @@ class _PictureListPageState extends State<PictureListPage> {
                 data: MediaQuery.of(context).copyWith(
                     gestureSettings:
                         DeviceGestureSettings(touchSlop: kTouchSlop)),
-                child: IllustLightingPage(
-                  id: f.id,
-                  heroString: tag,
-                  store: f,
-                  onHorizontalDragEnd: (details) {
-                    _onDrag(details);
-                  },
+                child: ArtworkSelection(
+                  selected: index == _selected,
+                  child: IllustLightingPage(
+                    id: f.id,
+                    heroString: tag,
+                    store: f,
+                    onHorizontalDragEnd: (details) {
+                      _onDrag(details);
+                    },
+                  ),
                 ),
               );
             },
-            itemCount: _iStores.length + 1,
+            itemCount: _iStores.length + (_lightingStore == null ? 0 : 1),
           ),
         ),
       );
