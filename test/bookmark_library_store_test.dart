@@ -1,3 +1,4 @@
+import 'dart:ui' as ui;
 import 'package:pixez/page/search/artwork_filters.dart';
 import 'package:pixez/page/picture/reading_session.dart';
 import 'dart:convert';
@@ -2495,6 +2496,117 @@ void main() {
     },
   );
   test(
+    'duplicate preview excludes smart folders, preserves at least one folder and rolls back stale edits',
+    () async {
+      final db = BookmarkLibraryStore(3401);
+      final a = await db.createFolder('A');
+      final b = await db.createFolder('B');
+      final c = await db.createFolder('C');
+      final smart = await db.createFolder('自动', rule: TagQuery.parse('风景'));
+      await db.prependArtworks(BookmarkVisibility.private, [
+        for (final id in [1, 2, 3]) _artwork(id)..tags = [Tags(name: '风景')],
+      ]);
+      expect(await db.folderArtworkIds(smart), hasLength(3));
+      await db.organize({a, b}, [1, 2]);
+      await db.addToFolder(c, [1, 3]);
+      await db.setCover(b, 1);
+      final preview = await db.repeatedWorks();
+      expect(preview.keys, [2, 1]);
+      expect(preview[1]!.map((e) => e.id), unorderedEquals([a, b, c]));
+      expect(await BookmarkLibraryStore(3402).repeatedWorks(), isEmpty);
+      await expectLater(
+        db.resolveRepeated(preview, {1: <String>{}}),
+        throwsStateError,
+      );
+      await expectLater(
+        db.resolveRepeated(preview, {
+          1: {smart},
+        }),
+        throwsStateError,
+      );
+      await db.addToFolder(c, [2]);
+      await expectLater(
+        db.resolveRepeated(preview, {
+          1: {a},
+          2: {a},
+        }),
+        throwsStateError,
+      );
+      expect(await db.folderArtworkIds(b), [1, 2]);
+      await db.resolveRepeated(await db.repeatedWorks(), {
+        1: {a, c},
+        2: {b},
+      });
+      expect(await db.folderArtworkIds(a), [1]);
+      expect(await db.folderArtworkIds(b), [2]);
+      expect(await db.folderArtworkIds(c), [1, 3]);
+      expect((await db.folderCovers())[b], 2);
+      expect(await db.folderArtworkIds(smart), hasLength(3));
+      expect(await db.artworkIds(BookmarkVisibility.private), hasLength(3));
+      final undo = (await db.history()).first;
+      expect(undo.action, '整理重复作品');
+      await db.restoreFolders(undo.id);
+      expect((await db.repeatedWorks()).keys, [2, 1]);
+      expect((await db.folderCovers())[b], 1);
+    },
+  );
+  test(
+    'bulk duplicate cleanup handles multiple chunks and one history snapshot',
+    () async {
+      final db = BookmarkLibraryStore(3403);
+      final a = await db.createFolder('A');
+      final b = await db.createFolder('B');
+      final ids = List.generate(1201, (i) => i + 1);
+      await db.organize({a, b}, ids);
+      final preview = await db.repeatedWorks();
+      await db.resolveRepeated(preview, {
+        for (final id in ids) id: {a},
+      });
+      expect(await db.folderArtworkIds(a), ids);
+      expect(await db.folderArtworkIds(b), isEmpty);
+      await db.restoreFolders((await db.history()).first.id);
+      expect(await db.folderArtworkIds(b), ids);
+    },
+  );
+  testWidgets(
+    'gallery thumbnail stays local and is restorable until history expires',
+    (tester) async {
+      await tester.runAsync(() async {
+        final db = BookmarkLibraryStore(3404);
+        final a = await db.createFolder('本机封面');
+        final recorder = ui.PictureRecorder();
+        final canvas = ui.Canvas(recorder);
+        canvas.drawColor(const ui.Color(0xff387550), ui.BlendMode.src);
+        final picture = recorder.endRecording();
+        final image = await picture.toImage(60, 90);
+        final data = await image.toByteData(format: ui.ImageByteFormat.png);
+        picture.dispose();
+        image.dispose();
+        final bytes = await makeFolderThumbnail(data!.buffer.asUint8List());
+        final codec = await ui.instantiateImageCodec(bytes);
+        final decoded = (await codec.getNextFrame()).image;
+        expect([decoded.width, decoded.height], [256, 256]);
+        decoded.dispose();
+        codec.dispose();
+        await db.setPicture(a, bytes);
+        final id = (await db.folderCovers())[a]!;
+        expect(id, isNegative);
+        expect(await db.picture(id), bytes);
+        expect(await BookmarkLibraryStore(3405).picture(id), isNull);
+        final json = jsonDecode(await db.exportBackup());
+        expect(json['folders'][0].containsKey('cover'), isFalse);
+        expect(jsonEncode(json), isNot(contains(base64Encode(bytes))));
+        await db.setCover(a, null);
+        expect((await db.folderCovers())[a], isNull);
+        await db.restoreFolders((await db.history()).first.id);
+        expect((await db.folderCovers())[a], id);
+        await db.setCover(a, null);
+        for (int i = 0; i < 11; i++) await db.renameFolder(a, '本机$i');
+        expect(await db.picture(id), isNull);
+      });
+    },
+  );
+  test(
     'folder order and covers survive history and portable backups',
     () async {
       final db = BookmarkLibraryStore(2102);
@@ -2602,6 +2714,27 @@ void main() {
     await tester.pump(const Duration(milliseconds: 500));
     expect(find.text('已选 0 项'), findsOneWidget);
     expect(find.text('范围打乱'), findsNothing);
+    Future<void> batchChoice(String title) async {
+      await tester.tap(find.byTooltip('批量选择'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 400));
+      await tester.tap(find.text(title));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 400));
+    }
+
+    await batchChoice('全选本页');
+    expect(find.text('已选 4 项'), findsOneWidget);
+    await batchChoice('反选本页');
+    expect(find.text('已选 0 项'), findsOneWidget);
+    await batchChoice('按范围选择');
+    await tester.enterText(find.byType(pixez_ui.TextFormField).first, '3');
+    await tester.pump();
+    await tester.tap(find.text('加入选择'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
+    expect(find.text('已选 2 项'), findsOneWidget);
+    await batchChoice('清空选择');
     await tester.tap(find.byType(pixez_ui.Checkbox).first);
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 500));
@@ -2720,6 +2853,57 @@ void main() {
         .toList();
     expect(visibleIds(), [555, 556, 557, 558]);
 
+    await tester.tap(find.byTooltip('更多').first);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
+    await tester.runAsync(() async {
+      await tester.tap(find.text('检查重复作品'));
+      await _waitFor(tester, find.text('重复作品 · 1'));
+    });
+    await tester.pump(const Duration(milliseconds: 500));
+    await tester.tap(find.widgetWithText(pixez_ui.FilterChip, 'Beta'));
+    await tester.pump();
+    await tester.tap(find.text('应用整理 · 移除 1 条归类'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
+    await tester.tap(find.text('取消'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
+    await tester.runAsync(() async {
+      expect((await store.repeatedWorks())[555], hasLength(2));
+    });
+    await tester.tap(find.text('重置'));
+    await tester.pump();
+    await tester.tap(find.text('批量选择保留夹'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
+    await tester.tap(find.widgetWithText(pixez_ui.ListTile, 'Alpha').last);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
+    await tester.tap(find.text('应用整理 · 移除 1 条归类'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
+    await tester.runAsync(() async {
+      await tester.tap(find.text('确认整理'));
+      await _waitFor(tester, find.text('已整理重复作品'));
+      expect(await store.repeatedWorks(), isEmpty);
+      final folders = await store.folders();
+      expect(
+        await store.folderArtworkIds(
+          folders.firstWhere((f) => f.name == 'Alpha').id,
+        ),
+        [555],
+      );
+      expect(
+        await store.folderArtworkIds(
+          folders.firstWhere((f) => f.name == 'Beta').id,
+        ),
+        isEmpty,
+      );
+    });
+    await tester.pump(const Duration(milliseconds: 600));
+    await tester.pump(const Duration(seconds: 5));
+    await tester.pump(const Duration(milliseconds: 600));
     await tester.tap(find.text('范围打乱'));
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 350));

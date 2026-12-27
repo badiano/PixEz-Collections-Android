@@ -3,6 +3,8 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:math';
 import 'dart:typed_data';
+import 'dart:ui' as ui;
+import 'package:image_picker/image_picker.dart' as picker;
 
 import 'package:easy_refresh/easy_refresh.dart';
 import 'package:flutter/foundation.dart' show listEquals;
@@ -28,7 +30,10 @@ import 'package:waterfall_flow/waterfall_flow.dart';
 import 'bookmark_indexer.dart';
 import 'bookmark_library_store.dart';
 
+part 'folder_tools.dart';
+
 enum _LibraryAction {
+  duplicates,
   sync,
   completeIndex,
   snapshots,
@@ -38,7 +43,16 @@ enum _LibraryAction {
   rescan,
 }
 
-enum _FolderAction { open, create, smart, reorder, rename, apply, delete }
+enum _FolderAction {
+  cover,
+  open,
+  create,
+  smart,
+  reorder,
+  rename,
+  apply,
+  delete,
+}
 
 class BookmarkLibraryPage extends StatefulWidget {
   const BookmarkLibraryPage({
@@ -465,9 +479,9 @@ class _BookmarkLibraryPageState extends State<BookmarkLibraryPage> {
     });
   }
 
-  Future<void> _shuffleWithinRange() async {
+  Future<void> _shuffleWithinRange({bool select = false}) async {
     final folder = _folder;
-    final orderedIds = _orderedIds;
+    final orderedIds = select ? _ids : _orderedIds;
     final count = orderedIds.length;
     final range = await showDialog<({int first, int last})>(
       context: context,
@@ -479,13 +493,17 @@ class _BookmarkLibraryPageState extends State<BookmarkLibraryPage> {
             final start = first;
             final end = last;
             return AlertDialog(
-              title: const Text('范围打乱'),
+              title: Text(select ? '按范围选择' : '范围打乱'),
               scrollable: true,
               content: Column(
                 mainAxisSize: MainAxisSize.min,
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  Text('按当前列表的原顺序选择第 1–$count 条，包含起止两条。'),
+                  Text(
+                    select
+                        ? '按当前显示顺序选择第 1–$count 条，保留已选作品。'
+                        : '按当前列表的原顺序选择第 1–$count 条，包含起止两条。',
+                  ),
                   const SizedBox(height: 12),
                   TextFormField(
                     initialValue: '1',
@@ -521,7 +539,7 @@ class _BookmarkLibraryPageState extends State<BookmarkLibraryPage> {
                           end <= count
                       ? () => Navigator.pop(context, (first: start, last: end))
                       : null,
-                  child: const Text('打乱此范围'),
+                  child: Text(select ? '加入选择' : '打乱此范围'),
                 ),
               ],
             );
@@ -531,6 +549,11 @@ class _BookmarkLibraryPageState extends State<BookmarkLibraryPage> {
     );
     if (!mounted || range == null || _folder != folder) return;
     final selected = orderedIds.sublist(range.first - 1, range.last);
+    if (select) {
+      if (_selecting && identical(orderedIds, _ids))
+        setState(() => _selection.addAll(selected));
+      return;
+    }
     if (!identical(orderedIds, _orderedIds)) {
       final available = _orderedIds.toSet();
       selected.retainWhere(available.contains);
@@ -1101,6 +1124,10 @@ class _BookmarkLibraryPageState extends State<BookmarkLibraryPage> {
                                               : _FolderAction.rename,
                                           child: Text(smart ? '编辑规则' : '重命名'),
                                         ),
+                                        const PopupMenuItem(
+                                          value: _FolderAction.cover,
+                                          child: Text('管理封面'),
+                                        ),
                                         PopupMenuItem(
                                           value: _FolderAction.delete,
                                           child: Text(
@@ -1188,6 +1215,10 @@ class _BookmarkLibraryPageState extends State<BookmarkLibraryPage> {
     );
     if (!mounted || choice == null) return;
     switch (choice.action) {
+      case _FolderAction.cover:
+        final target = folders.firstWhere((f) => f.id == choice.folder);
+        await _manageCover(target.id, target.name);
+        if (mounted) await _showFolders();
       case _FolderAction.delete:
         final target = folders.firstWhere((f) => f.id == choice.folder);
         if (!await _confirmChange(
@@ -1219,6 +1250,13 @@ class _BookmarkLibraryPageState extends State<BookmarkLibraryPage> {
         if (mounted && _folder == folder.id) setState(() => _folderName = name);
         if (mounted) await _showFolders();
       case _FolderAction.apply:
+        if (move &&
+            !await _confirmChange(
+              '移动 ${addIds!.length} 件作品？',
+              '将从当前夹移出并加入 ${targets.length} 个目标夹。已在目标夹内的作品不会重复加入。',
+              '确认移动',
+            ))
+          return;
         await _library.organize(
           targets,
           addIds!,
@@ -1299,40 +1337,47 @@ class _BookmarkLibraryPageState extends State<BookmarkLibraryPage> {
     }
   }
 
-  Future<void> _coverMenu() async {
-    final id = _folder;
-    final action = await showModalBottomSheet<bool>(
-      context: context,
-      showDragHandle: true,
-      builder: (ctx) => SafeArea(
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            ListTile(
-              leading: const Icon(Icons.image_outlined),
-              title: const Text('选择夹内作品'),
-              subtitle: const Text('选中一件作品后点「设为封面」'),
-              enabled: _orderedIds.isNotEmpty,
-              onTap: () => Navigator.pop(ctx, true),
-            ),
-            ListTile(
-              leading: const Icon(Icons.auto_awesome_outlined),
-              title: const Text('恢复自动封面'),
-              subtitle: const Text('使用默认顺序中的第一件作品'),
-              onTap: () => Navigator.pop(ctx, false),
-            ),
-          ],
-        ),
-      ),
+  Future<void> _manageCover(String id, String name) async {
+    final changed = await Navigator.of(context).push<bool>(
+      MaterialPageRoute(builder: (_) => _CoverPicker(_library, id, name)),
     );
-    if (!mounted || action == null || id != _folder) return;
-    if (action) {
-      setState(() {
-        _selection.clear();
-        _selecting = true;
-      });
-    } else {
-      await _cover(null);
+    if (mounted && changed == true)
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(const SnackBar(content: Text('已更新收藏夹封面')));
+  }
+
+  Future<void> _duplicates() async {
+    try {
+      final works = await _library.repeatedWorks();
+      if (!mounted) return;
+      if (works.isEmpty) {
+        ScaffoldMessenger.of(
+          context,
+        ).showSnackBar(const SnackBar(content: Text('没有作品同时出现在多个普通收藏夹中')));
+        return;
+      }
+      ScaffoldMessenger.of(context).hideCurrentSnackBar();
+      final changed = await Navigator.of(context).push<bool>(
+        MaterialPageRoute(builder: (_) => _RepeatedWorks(_library, works)),
+      );
+      if (changed == true && mounted) {
+        await _loadOrder(keepPosition: true);
+        if (mounted)
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(
+              content: const Text('已整理重复作品'),
+              action: SnackBarAction(
+                label: '查看历史',
+                onPressed: () {
+                  if (mounted) unawaited(_showHistory());
+                },
+              ),
+            ),
+          );
+      }
+    } catch (_) {
+      if (mounted) setState(() => _message = '无法读取收藏夹，请重试');
     }
   }
 
@@ -1523,11 +1568,52 @@ class _BookmarkLibraryPageState extends State<BookmarkLibraryPage> {
               }),
               icon: Icon(_selecting ? Icons.close : Icons.checklist),
             ),
+            if (_selecting)
+              PopupMenuButton<String>(
+                tooltip: '批量选择',
+                icon: const Icon(Icons.playlist_add_check),
+                onSelected: (action) {
+                  if (action == 'range') {
+                    unawaited(_shuffleWithinRange(select: true));
+                    return;
+                  }
+                  setState(() {
+                    switch (action) {
+                      case 'page':
+                        _selection.addAll(_visibleIds);
+                      case 'invert':
+                        for (final id in _visibleIds) {
+                          if (!_selection.remove(id)) _selection.add(id);
+                        }
+                      case 'all':
+                        _selection.addAll(_ids);
+                      case 'clear':
+                        _selection.clear();
+                    }
+                  });
+                },
+                itemBuilder: (_) => [
+                  const PopupMenuItem(value: 'page', child: Text('全选本页')),
+                  const PopupMenuItem(value: 'invert', child: Text('反选本页')),
+                  PopupMenuItem(
+                    value: 'range',
+                    enabled: _ids.isNotEmpty,
+                    child: const Text('按范围选择'),
+                  ),
+                  PopupMenuItem(
+                    value: 'all',
+                    child: Text('全选当前列表（${_ids.length}）'),
+                  ),
+                  const PopupMenuItem(value: 'clear', child: Text('清空选择')),
+                ],
+              ),
             if (!_selecting)
               PopupMenuButton<_LibraryAction>(
                 tooltip: '更多',
                 onSelected: (action) {
                   switch (action) {
+                    case _LibraryAction.duplicates:
+                      unawaited(_duplicates());
                     case _LibraryAction.sync:
                       unawaited(_syncLatest());
                     case _LibraryAction.completeIndex:
@@ -1557,6 +1643,10 @@ class _BookmarkLibraryPageState extends State<BookmarkLibraryPage> {
                       child: const Text('补齐旧收藏'),
                     ),
                   const PopupMenuDivider(),
+                  const PopupMenuItem(
+                    value: _LibraryAction.duplicates,
+                    child: Text('检查重复作品'),
+                  ),
                   PopupMenuItem(
                     value: _LibraryAction.history,
                     enabled: !_indexing && !_syncing,
@@ -2023,7 +2113,7 @@ class _BookmarkLibraryPageState extends State<BookmarkLibraryPage> {
       } else if (value == 'drag') {
         _dragWorks();
       } else if (value == 'cover') {
-        _coverMenu();
+        _manageCover(_folder!, _folderName ?? '收藏夹');
       }
     },
     itemBuilder: (_) => [
@@ -2088,6 +2178,12 @@ class _BookmarkLibraryPageState extends State<BookmarkLibraryPage> {
                     onPressed: _selection.isEmpty
                         ? null
                         : () async {
+                            if (!await _confirmChange(
+                              '从此夹移除 ${_selection.length} 件作品？',
+                              '保留 Pixiv 收藏和其他收藏夹中的归类，可从收藏夹历史恢复。',
+                              '移除',
+                            ))
+                              return;
                             try {
                               await _library.removeFromFolder(
                                 folder,
@@ -2414,65 +2510,86 @@ class _FolderThumb extends StatefulWidget {
 }
 
 class _FolderThumbState extends State<_FolderThumb> {
+  late final Future<Uint8List?> picture = widget.library.picture(widget.id!);
   late final Future<Map<int, Illusts>> loaded = widget.library.cachedArtworks([
     if (widget.id != null) widget.id!,
   ]);
   @override
-  Widget build(BuildContext context) => FutureBuilder<Map<int, Illusts>>(
-    future: loaded,
-    builder: (context, snapshot) {
-      final work = snapshot.data?[widget.id];
-      final visible =
-          work != null &&
-          work.visible &&
-          !work.isMuted &&
-          !work.hIsNotAllow() &&
-          !work.hateByUser(includeR18Setting: true);
-      final url = visible ? work.imageUrls.squareMedium : '';
-      final fallback = ColoredBox(
-        color: Theme.of(context).colorScheme.surfaceContainerHighest,
-        child: Center(
-          child: Icon(
-            widget.smart ? Icons.auto_awesome_outlined : Icons.folder_outlined,
-          ),
-        ),
-      );
-      final thumb = ClipRRect(
-        borderRadius: BorderRadius.circular(10),
-        child: SizedBox.square(
-          dimension: 44,
-          child: url.isEmpty
-              ? fallback
-              : PixivImage(url, fit: BoxFit.cover, placeWidget: fallback),
-        ),
-      );
-      if (!widget.details) return thumb;
-      return Row(
-        children: [
-          thumb,
-          const SizedBox(width: 12),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                if (visible)
-                  Text(
-                    work.title,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                  ),
-                Text(
-                  'ID ${widget.id}',
-                  style: Theme.of(context).textTheme.bodySmall,
-                ),
-              ],
+  Widget build(BuildContext context) => (widget.id ?? 0) < 0
+      ? FutureBuilder<Uint8List?>(
+          future: picture,
+          builder: (_, snapshot) => ClipRRect(
+            borderRadius: BorderRadius.circular(10),
+            child: SizedBox.square(
+              dimension: 44,
+              child: snapshot.data == null
+                  ? const Icon(Icons.photo_outlined)
+                  : Image.memory(
+                      snapshot.data!,
+                      fit: BoxFit.cover,
+                      errorBuilder: (_, __, ___) =>
+                          const Icon(Icons.broken_image_outlined),
+                    ),
             ),
           ),
-        ],
-      );
-    },
-  );
+        )
+      : FutureBuilder<Map<int, Illusts>>(
+          future: loaded,
+          builder: (context, snapshot) {
+            final work = snapshot.data?[widget.id];
+            final visible =
+                work != null &&
+                work.visible &&
+                !work.isMuted &&
+                !work.hIsNotAllow() &&
+                !work.hateByUser(includeR18Setting: true);
+            final url = visible ? work.imageUrls.squareMedium : '';
+            final fallback = ColoredBox(
+              color: Theme.of(context).colorScheme.surfaceContainerHighest,
+              child: Center(
+                child: Icon(
+                  widget.smart
+                      ? Icons.auto_awesome_outlined
+                      : Icons.folder_outlined,
+                ),
+              ),
+            );
+            final thumb = ClipRRect(
+              borderRadius: BorderRadius.circular(10),
+              child: SizedBox.square(
+                dimension: 44,
+                child: url.isEmpty
+                    ? fallback
+                    : PixivImage(url, fit: BoxFit.cover, placeWidget: fallback),
+              ),
+            );
+            if (!widget.details) return thumb;
+            return Row(
+              children: [
+                thumb,
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      if (visible)
+                        Text(
+                          work.title,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                      Text(
+                        'ID ${widget.id}',
+                        style: Theme.of(context).textTheme.bodySmall,
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+            );
+          },
+        );
 }
 
 class _WorkOrder extends StatefulWidget {

@@ -12,6 +12,13 @@
 
 从 v13 起，应用启动和回到前台时会自动检查公开发行版，成功检查后 6 小时内不重复提醒。也可以在「更多 → 收藏版更新」随时检查，包括曾跳过的版本。点「下载更新」后可查看进度或取消。首次更新时请按系统提示允许此来源安装应用，并在安装界面确认。更新检查不会上传收藏内容、浏览记录或 Pixiv 凭据。
 
+## v34 收藏夹封面、批量整理与重复检查
+
+- 在收藏夹列表右侧菜单点「管理封面」，或进入夹内的「夹内排序与封面 → 设置封面」。可按标题、标签或 ID 找夹内作品，或从手机相册选择并预览方形封面。恢复自动封面后使用默认顺序的第一件作品。
+- 相册图片仅在本机保存 256 × 256 的居中方形缩略图，不随 JSON 或自动备份导出。更换后，旧图可能仍由最近 10 次收藏夹历史引用。夹内作品封面仍按作品 ID 备份。
+- 进入「多选 → 批量选择」可全选本页、反选本页、按当前显示顺序跨页选范围、全选当前列表或清空选择。随后可加入多个普通夹，或从普通夹移动、移除。
+- 「收藏整理 → 更多 → 检查重复作品」按作品 ID 查找同时归入多个普通收藏夹的作品。可按作品 ID 或夹名搜索，勾选保留位置，或批量指定保留夹。批量操作只影响当前结果中本来就在指定夹的作品。点「待处理」核对，确认后才写入。至少保留一个普通夹，不修改智能夹规则，不取消 Pixiv 收藏。可在「更多 → 收藏夹历史」恢复整批操作。
+
 ## v33 高级筛选
 
 在线搜索结果点「高级筛选」。收藏整理打开搜索，选「作品」或进入某位作者的收藏作品，点结果数量旁的调节按钮。收藏中无需关键词也可筛选，支持限定当前收藏夹、打乱结果和一键清除。常用筛选按账号保存，在线和本机分开。
@@ -150,8 +157,8 @@ v15 将智能收藏夹的标签别名用于作品、小说的标签搜索、收�
 
 1. 准备 Flutter、Android SDK、Rust 和 Android ARM64 编译目标。在本机 Gradle 用户配置里设置 `pixezLibraryBuild=true`。
 2. 执行 `flutter pub get --no-example --enforce-lockfile`，再分别在 `plugins/rhttp/rhttp` 和项目根目录运行 `dart run build_runner build`。
-3. 运行 `flutter test test/collection_update_test.dart test/collection_migration_test.dart test/bookmark_library_store_test.dart`。使用原安装包对应的本机签名环境执行 `flutter build apk --release --target-platform android-arm64 --split-per-abi --dart-define=COLLECTIONS_VERSION=33`。收藏版沿用最初测试安装时的本机 debug 签名，换密钥后无法覆盖安装。
-4. 后续发布同步递增 Gradle 中的收藏版版本号、版本名和上述版本参数。核对应用 ID、版本号和签名证书后再上传到 GitHub Releases。使用 `v13` 这样的整数标签，先执行 `dart tool/create_collection_manifest.dart 33 PixEz-Collections-v33-arm64.apk notes.md`（第三个参数为发布说明文件），同时上传 APK 和生成的 `collections.json` 并设为最新正式版。发布后用 `dart tool/verify_collection_release.dart 33` 从公开地址下载，验证版本与 SHA-256。请勿上传密钥或包含本机登录信息的文件。
+3. 运行 `flutter test test/collection_update_test.dart test/collection_migration_test.dart test/bookmark_library_store_test.dart`。使用原安装包对应的本机签名环境执行 `flutter build apk --release --target-platform android-arm64 --split-per-abi --dart-define=COLLECTIONS_VERSION=34`。收藏版沿用最初测试安装时的本机 debug 签名，换密钥后无法覆盖安装。
+4. 后续发布同步递增 Gradle 中的收藏版版本号、版本名和上述版本参数。核对应用 ID、版本号和签名证书后再上传到 GitHub Releases。使用 `v13` 这样的整数标签，先执行 `dart tool/create_collection_manifest.dart 34 PixEz-Collections-v34-arm64.apk notes.md`（第三个参数为发布说明文件），同时上传 APK 和生成的 `collections.json` 并设为最新正式版。发布后用 `dart tool/verify_collection_release.dart 34` 从公开地址下载，验证版本与 SHA-256。请勿上传密钥或包含本机登录信息的文件。
 
 ---
 

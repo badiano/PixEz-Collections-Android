@@ -1,3 +1,4 @@
+import 'dart:typed_data';
 import 'dart:io';
 import 'dart:async';
 import 'dart:convert';
@@ -149,12 +150,18 @@ class BookmarkLibraryStore {
     );
   }
 
+  // Positive cover IDs refer to folder works. Negative IDs are local thumbnails.
+  static const _createPictures = '''CREATE TABLE folder_picture (
+    id INTEGER PRIMARY KEY AUTOINCREMENT, account_id INTEGER NOT NULL, picture BLOB NOT NULL
+  )''';
+
   static Future<Database> _open() async {
     return openDatabase(
       path.join(await getDatabasesPath(), 'bookmark_library.db'),
-      version: 7,
+      version: 8,
       onConfigure: (db) => db.execute('PRAGMA foreign_keys = ON'),
       onUpgrade: (db, oldVersion, _) async {
+        if (oldVersion < 8) await db.execute(_createPictures);
         if (oldVersion < 6) await db.execute(_createAliases);
         if (oldVersion < 5) await _createHistory(db);
         if (oldVersion < 7) await _folderDisplay(db);
@@ -184,6 +191,7 @@ class BookmarkLibraryStore {
         }
       },
       onCreate: (db, version) async {
+        await db.execute(_createPictures);
         await db.execute(_createAliases);
         await _createHistory(db);
         final batch = db.batch();
@@ -951,10 +959,23 @@ class BookmarkLibraryStore {
         [id, accountId],
       );
       await apply(txn);
+      await txn.rawUpdate(
+        '''UPDATE bookmark_folder SET cover_id=NULL WHERE account_id=? AND rule IS NULL AND cover_id>0
+        AND NOT EXISTS (SELECT 1 FROM bookmark_folder_item i WHERE i.account_id=bookmark_folder.account_id AND i.folder_id=bookmark_folder.folder_id AND i.artwork_id=bookmark_folder.cover_id)''',
+        [accountId],
+      );
       await txn.rawDelete(
         '''DELETE FROM folder_history WHERE account_id=? AND id NOT IN
         (SELECT id FROM folder_history WHERE account_id=? ORDER BY id DESC LIMIT 10)''',
         [accountId, accountId],
+      );
+      // Keep images referenced by undo history, without copying blobs per edit.
+      await txn.rawDelete(
+        '''DELETE FROM folder_picture WHERE account_id=? AND id NOT IN (
+        SELECT -cover_id FROM bookmark_folder WHERE account_id=? AND cover_id<0 UNION
+        SELECT -s.cover_id FROM saved_folder s JOIN folder_history h ON h.id=s.snapshot
+        WHERE h.account_id=? AND s.cover_id<0)''',
+        [accountId, accountId, accountId],
       );
     });
     scheduleBackup();
@@ -1330,6 +1351,99 @@ class BookmarkLibraryStore {
       throw StateError('Unknown folder');
   }
 
+  Future<void> setPicture(String folder, Uint8List bytes) async {
+    if (bytes.isEmpty || bytes.length > 512 * 1024)
+      throw ArgumentError('Invalid thumbnail');
+    await _edit('自定义封面', (txn) async {
+      final picture = await txn.insert('folder_picture', {
+        'account_id': accountId,
+        'picture': bytes,
+      });
+      if (await txn.update(
+            'bookmark_folder',
+            {'cover_id': -picture},
+            where: 'account_id=? AND folder_id=?',
+            whereArgs: [accountId, folder],
+          ) !=
+          1)
+        throw StateError('Missing folder');
+    });
+  }
+
+  Future<Uint8List?> picture(int cover) async {
+    if (cover >= 0) return null;
+    final rows = await (await _database).query(
+      'folder_picture',
+      columns: ['picture'],
+      where: 'account_id=? AND id=?',
+      whereArgs: [accountId, -cover],
+    );
+    return rows.firstOrNull?['picture'] as Uint8List?;
+  }
+
+  Future<Map<int, List<BookmarkFolder>>> repeatedWorks([
+    DatabaseExecutor? executor,
+  ]) async {
+    final db = executor ?? await _database;
+    final rows = await db.rawQuery(
+      '''
+      WITH repeated AS (
+        SELECT i.artwork_id FROM bookmark_folder_item i JOIN bookmark_folder f USING(account_id,folder_id)
+        WHERE i.account_id=? AND f.rule IS NULL GROUP BY i.artwork_id HAVING COUNT(*)>1
+      )
+      SELECT i.artwork_id, f.folder_id, f.name FROM repeated r
+      JOIN bookmark_folder_item i ON i.artwork_id=r.artwork_id
+      JOIN bookmark_folder f ON f.account_id=i.account_id AND f.folder_id=i.folder_id
+      WHERE i.account_id=? AND f.rule IS NULL ORDER BY i.artwork_id DESC,f.position,f.folder_id
+    ''',
+      [accountId, accountId],
+    );
+    final result = <int, List<BookmarkFolder>>{};
+    for (final row in rows) {
+      (result[row['artwork_id'] as int] ??= []).add((
+        id: row['folder_id'] as String,
+        name: row['name'] as String,
+      ));
+    }
+    return result;
+  }
+
+  Future<void> resolveRepeated(
+    Map<int, List<BookmarkFolder>> preview,
+    Map<int, Set<String>> keep,
+  ) async {
+    if (keep.isEmpty) return;
+    final choices = {for (final e in keep.entries) e.key: e.value.toSet()};
+    await _edit('整理重复作品', (txn) async {
+      final current = await repeatedWorks(txn);
+      final byFolder = <String, List<int>>{};
+      for (final entry in choices.entries) {
+        final actual = current[entry.key];
+        final expected = preview[entry.key];
+        if (actual == null ||
+            expected == null ||
+            expected.length != actual.length ||
+            !actual.toSet().containsAll(expected) ||
+            entry.value.isEmpty ||
+            !actual.map((f) => f.id).toSet().containsAll(entry.value))
+          throw StateError('Membership changed');
+        for (final folder in actual) {
+          if (!entry.value.contains(folder.id))
+            (byFolder[folder.id] ??= []).add(entry.key);
+        }
+      }
+      for (final e in byFolder.entries) {
+        for (int start = 0; start < e.value.length; start += 400) {
+          final part = e.value.sublist(start, min(start + 400, e.value.length));
+          await txn.rawDelete(
+            'DELETE FROM bookmark_folder_item WHERE account_id=? AND folder_id=? AND artwork_id IN (${List.filled(part.length, '?').join(',')})',
+            [accountId, e.key, ...part],
+          );
+        }
+      }
+    });
+  }
+
   Future<void> setCover(String id, int? artwork) async {
     await _edit('设置封面', (txn) async {
       if (artwork != null &&
@@ -1354,6 +1468,7 @@ class BookmarkLibraryStore {
     final rows = await (await _database).rawQuery(
       '''
       SELECT f.folder_id, COALESCE(
+        CASE WHEN f.cover_id<0 THEN f.cover_id END,
         (SELECT i.artwork_id FROM bookmark_folder_item i WHERE i.account_id=f.account_id AND i.folder_id=f.folder_id AND i.artwork_id=f.cover_id),
         (SELECT i.artwork_id FROM bookmark_folder_item i WHERE i.account_id=f.account_id AND i.folder_id=f.folder_id ORDER BY i.rowid LIMIT 1)
       ) AS cover FROM bookmark_folder f WHERE f.account_id=?''',
@@ -1567,7 +1682,8 @@ class BookmarkLibraryStore {
             {
               'id': folder['folder_id'],
               'name': folder['name'],
-              if (folder['cover_id'] != null) 'cover': folder['cover_id'],
+              if ((folder['cover_id'] as int? ?? 0) > 0)
+                'cover': folder['cover_id'],
               'sort': folder['sort_name'],
               if (folder['rule'] != null) 'rule': folder['rule'],
               'artworkIds': entriesByFolder[folder['folder_id']] ?? <int>[],
