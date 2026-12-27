@@ -185,6 +185,7 @@ class HomeInterests {
     if (topics.matches(work, TagLexicon(history?.links ?? links)))
       return '符合你的推荐标签';
     if (_liked(work)) return '符合你选择多推荐的标签';
+    if (_discovered.contains(work.id)) return '探索推荐 · 综合收藏比例、曝光量和题材差异';
     if (_useRecent) {
       for (final tag in work.tags) {
         if (_recentTags.containsKey(concept(tag.name)))
@@ -220,7 +221,32 @@ class HomeInterests {
       .where((tag) => tag.isNotEmpty && !_genericKeys.contains(tag))
       .toSet();
 
-  void add(Iterable<InterestSample> samples, {required bool bookmarks}) {
+  // History records real time. Bookmark position is the only available
+  // recency signal for saves, as artwork publication dates can be years off.
+  void addViews(
+    List<({int id, int author, List<String> tags, int time})> views, {
+    DateTime? now,
+  }) {
+    final current = (now ?? DateTime.now()).millisecondsSinceEpoch;
+    final times = <int, int>{};
+    for (final view in views) {
+      times.putIfAbsent(view.id, () => view.time);
+    }
+    add(
+      views.map((v) => (id: v.id, author: v.author, tags: v.tags)),
+      bookmarks: false,
+      ageWeight: (id) {
+        final days = max(0, current - times[id]!) / Duration.millisecondsPerDay;
+        return days >= 60 ? 0.0 : pow(.5, days / 7).toDouble();
+      },
+    );
+  }
+
+  void add(
+    Iterable<InterestSample> samples, {
+    required bool bookmarks,
+    double Function(int)? ageWeight,
+  }) {
     final authors = bookmarks ? _authors : _recentAuthors;
     final tags = bookmarks ? _tags : _recentTags;
     if (bookmarks) _top = null;
@@ -233,7 +259,8 @@ class HomeInterests {
       }
       final weight = bookmarks
           ? 0.35 + 3.65 / (1 + index / 80)
-          : 1 / (1 + index / 20);
+          : (ageWeight?.call(item.id) ?? 1.0) / (1 + index / 20);
+      if (weight <= 0) continue;
       authors[item.author] = (authors[item.author] ?? 0) + weight;
       final counted = <String>{};
       for (final label in item.tags) {
@@ -276,7 +303,36 @@ class HomeInterests {
     return (_score(work) / 15).clamp(-1.0, 1.0).toDouble();
   }
 
+  double _trend(Illusts work) {
+    if (!_useRecent || _recentTags.isEmpty) return 0;
+    double strongest = 0;
+    for (final tag in _workKeys(work)) {
+      strongest = max(strongest, _recentTags[tag] ?? 0);
+    }
+    return 4 * strongest / (strongest + 3);
+  }
+
+  final _tail = <({int author, Set<String> labels})>[];
+  final _discovered = <int>{};
+
+  // Prefer underexposed work with a credible save rate. Smooth small samples,
+  // and give no popularity bonus when Pixiv has not supplied counters.
+  static double _discoveryScore(Illusts work) {
+    final views = work.totalView;
+    final saves = work.totalBookmarks;
+    if (views <= 0 || saves <= 0) return 0;
+    final evidence = min(1.0, saves / 12);
+    final quality = ((min(views, saves) + 3) / (views + 100)).clamp(0.0, .16);
+    final exposure = 1 / (1 + views / 4000);
+    return evidence * (quality * 20 + exposure * 2.5);
+  }
+
   List<Illusts> rank(List<Illusts> candidates, Set<int> shown, int limit) {
+    if (shown.isEmpty) {
+      _tail.clear();
+      _discovered.clear();
+    }
+    final interval = memory?.style.interval ?? FeedStyle.balanced.interval;
     final unique = <int>{};
     final pool = [
       for (final work in candidates)
@@ -287,7 +343,8 @@ class HomeInterests {
             _allowed(work))
           (
             work: work,
-            score: _score(work),
+            score: _score(work) + _trend(work),
+            discovery: _discoveryScore(work),
             repeat:
                 memory?.seen.containsKey(work.id) == true ||
                 _viewed.contains(work.id),
@@ -296,30 +353,40 @@ class HomeInterests {
     ];
     final result = <Illusts>[];
     final counts = <int, int>{};
-    final recentTopics = <Set<String>>[];
+
     var unseen = pool.where((item) => !item.repeat).length;
     while (pool.isNotEmpty && result.length < limit) {
       var best = 0;
       var high = double.negativeInfinity;
-      final interval = memory?.style.interval ?? FeedStyle.balanced.interval;
-      final explore = (result.length + 1) % interval == 0;
+      final explore = (shown.length + result.length + 1) % interval == 0;
+      final lastAuthor = _tail.lastOrNull?.author;
+      final alternative = pool.any(
+        (item) =>
+            (unseen == 0 || !item.repeat) &&
+            item.work.user.id != lastAuthor &&
+            memory?.less.contains(item.work.user.id) != true,
+      );
       for (final (index, item) in pool.indexed) {
         // Never displace a new work with a high-affinity repeat.
         if (unseen > 0 && item.repeat) continue;
         final author = item.work.user.id;
-        final recent = result.lastOrNull?.user.id == author;
-        final overlap = recentTopics
-            .where((tags) => tags.any(item.labels.contains))
-            .length;
+        if (alternative && lastAuthor == author) continue;
+        var overlap = 0.0;
+        for (final previous in _tail) {
+          final shared = previous.labels.where(item.labels.contains).length;
+          if (shared > 0)
+            overlap +=
+                .55 +
+                1.2 * shared / min(previous.labels.length, item.labels.length);
+        }
         final score =
             (explore
-                ? (_viewed.contains(item.work.id) ? -12.0 : 0.0)
+                ? item.discovery + min(1.0, max(0.0, item.score) * .07)
                 : item.score) -
             (memory?.seen.containsKey(item.work.id) == true ? 24 : 0) -
             (memory?.less.contains(author) == true ? 18 : 0) -
-            (explore ? 0 : overlap * 1.35) -
-            3 * (counts[author] ?? 0) -
-            (recent ? 10 : 0);
+            overlap -
+            3 * (counts[author] ?? 0);
         if (score > high) {
           high = score;
           best = index;
@@ -327,8 +394,9 @@ class HomeInterests {
       }
       final pick = pool.removeAt(best);
       if (!pick.repeat) unseen--;
-      recentTopics.add(pick.labels);
-      if (recentTopics.length > 3) recentTopics.removeAt(0);
+      _tail.add((author: pick.work.user.id, labels: pick.labels));
+      if (_tail.length > 3) _tail.removeAt(0);
+      if (explore) _discovered.add(pick.work.id);
       final work = pick.work;
       counts[work.user.id] = (counts[work.user.id] ?? 0) + 1;
       result.add(work);
@@ -456,7 +524,7 @@ class HomeRecommendations {
     });
     final views = await _optional(() async {
       await history.open();
-      return history.recentViews(
+      return history.timedRecentViews(
         viewer,
         includeLegacy: accountStore.accounts.length == 1,
       );
@@ -476,7 +544,7 @@ class HomeRecommendations {
             tags: work.tags.map((tag) => tag.name).toList(),
           ),
       ], bookmarks: true)
-      ..add(views, bookmarks: false);
+      ..addViews(views);
     _seeds
       ..clear()
       ..addAll(public.map((work) => work.id))

@@ -133,9 +133,17 @@ create table $tableIllustPersist (
     int viewer, {
     required bool includeLegacy,
   }) async {
+    final views = await timedRecentViews(viewer, includeLegacy: includeLegacy);
+    return [
+      for (final row in views) (id: row.id, author: row.author, tags: row.tags),
+    ];
+  }
+
+  Future<List<({int id, int author, List<String> tags, int time})>>
+  timedRecentViews(int viewer, {required bool includeLegacy}) async {
     final rows = await db.query(
       tableIllustPersist,
-      columns: [cillust_id, cuser_id, 'viewed_tags'],
+      columns: [cillust_id, cuser_id, 'viewed_tags', ctime],
       where: includeLegacy
           ? 'viewer_id = ? OR viewer_id IS NULL'
           : 'viewer_id = ?',
@@ -148,6 +156,7 @@ create table $tableIllustPersist (
         (
           id: row[cillust_id] as int,
           author: row[cuser_id] as int,
+          time: row[ctime] as int,
           tags: (row['viewed_tags'] as String?)?.split('\n') ?? <String>[],
         ),
     ];

@@ -47,6 +47,125 @@ void main() {
     await databaseFactory.deleteDatabase(path);
   });
 
+  test('compare a fixed two-page feed across versions', () {
+    final profile = HomeInterests()..memory = FeedMemory(2900);
+    final shown = <int>{};
+    final results = <Illusts>[];
+    // Same ordered candidates on both versions; twelve spots per page.
+    for (var page = 0; page < 2; page++) {
+      final works = [
+        for (var i = 0; i < 24; i++)
+          _artwork(100 * page + i)
+            ..isBookmarked = false
+            ..user.id = (i == 0 && page == 1) ? 11 : i
+            ..tags = [Tags(name: i < 13 ? '蓝天' : '夜景$i')]
+            ..totalView = i < 18 ? 50000 : 500
+            ..totalBookmarks = i < 18 ? 3000 : 60,
+      ];
+      final batch = profile.rank(works, shown, 12);
+      shown.addAll(batch.map((w) => w.id));
+      results.addAll(batch);
+    }
+    final adjacent = [
+      for (var i = 1; i < results.length; i++)
+        if (results[i - 1].tags.first.name == results[i].tags.first.name) i,
+    ];
+    // v28 on this fixture: 4 lower-exposure works, 8 topics, 3 adjacent repeats.
+    expect(results.where((w) => w.totalView < 1000).length, greaterThan(4));
+    expect(
+      results.map((w) => w.tags.first.name).toSet().length,
+      greaterThan(8),
+    );
+    expect(adjacent, isEmpty);
+    expect(results, hasLength(24));
+    expect(shown, hasLength(24));
+  });
+
+  test(
+    'elapsed time changes topic priorities but a disabled history cannot boost them',
+    () {
+      final now = DateTime.utc(2026, 1, 1);
+      final prefs = FeedMemory(2901);
+      final profile = HomeInterests()..memory = prefs;
+      profile.addViews([
+        for (var i = 0; i < 8; i++)
+          (
+            id: 100 + i,
+            author: 100 + i,
+            tags: ['海'],
+            time: now.subtract(const Duration(days: 35)).millisecondsSinceEpoch,
+          ),
+        (id: 200, author: 200, tags: ['冬'], time: now.millisecondsSinceEpoch),
+        (
+          id: 201,
+          author: 201,
+          tags: ['过期'],
+          time: now.subtract(const Duration(days: 60)).millisecondsSinceEpoch,
+        ),
+      ], now: now);
+      expect(profile.viewedTopics, ['冬', '海']);
+      final works = [
+        for (final (i, tag) in ['海', '冬'].indexed)
+          _artwork(i)
+            ..isBookmarked = false
+            ..tags = [Tags(name: tag)],
+      ];
+      expect(profile.rank(works, {}, 1).single, works.last);
+      prefs.useRecent = false;
+      expect(profile.rank(works, {}, 1).single, works.first);
+      prefs.fresh = true;
+      expect(
+        profile.rank([_artwork(201)..isBookmarked = false], {}, 1),
+        isEmpty,
+      );
+    },
+  );
+
+  test(
+    'exploration continues across pages, softens tiny samples and keeps filters',
+    () {
+      final prefs = FeedMemory(2902)
+        ..style = FeedStyle.explore
+        ..hidden.add(9);
+      final profile = HomeInterests()..memory = prefs;
+      Illusts art(int id, int views, int likes) => _artwork(id)
+        ..user.id = id
+        ..isBookmarked = false
+        ..totalView = views
+        ..totalBookmarks = likes;
+      profile.rank([art(1, 0, 0), art(2, 0, 0)], {}, 2);
+      final choice = profile
+          .rank(
+            [
+              art(3, 40000, 2000),
+              art(4, 1, 1),
+              art(5, 500, 70),
+              art(9, 200, 80),
+            ],
+            {1, 2},
+            1,
+          )
+          .single;
+      expect(choice.id, 5);
+      expect(profile.reason(choice), contains('探索推荐'));
+    },
+  );
+
+  test(
+    'authors and alias topics are rotated across the page boundary and reset on refresh',
+    () {
+      final feed = HomeInterests();
+      Illusts art(int id, int author, String tag) => _artwork(id)
+        ..user.id = author
+        ..isBookmarked = false
+        ..tags = [Tags(name: tag)];
+      feed.rank([art(1, 1, 'gbc')], {}, 1);
+      final choices = [art(2, 1, '天空'), art(3, 2, 'ガルクラ'), art(4, 3, '雪')];
+      expect(feed.rank(choices, {1}, 1).single.id, 4);
+      expect(feed.rank(choices, {}, 1).single.id, 2);
+    },
+  );
+
   test('discovery interval changes ranking without duplicating candidates', () {
     final memory = FeedMemory(838);
     final profile = HomeInterests(topics: TagQuery.parse('GBC'))
@@ -1192,6 +1311,10 @@ void main() {
       );
       final views = await history.recentViews(45, includeLegacy: true);
       expect(views.map((view) => view.id), [2, 1]);
+      expect(
+        (await history.timedRecentViews(45, includeLegacy: true)).first.time,
+        2,
+      );
       expect(views.first.tags, ['sea', 'blue']);
       expect(await history.recentViews(46, includeLegacy: false), isEmpty);
       await history.deleteAll();
