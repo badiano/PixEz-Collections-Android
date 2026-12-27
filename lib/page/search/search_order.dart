@@ -54,9 +54,51 @@ Future<Recommend> searchWindow(
 
 class SearchFilters {
   String kind = '', shape = '';
+  DateTime? start, end;
+  int? recentDays;
+  void recent(int days, {DateTime? today}) {
+    final now = today ?? DateTime.now();
+    dates(DateTime(now.year, now.month, now.day - days + 1), now);
+    recentDays = days;
+  }
+
+  List<String> excludedTags = [];
+  static DateTime day(DateTime value) =>
+      DateTime(value.year, value.month, value.day);
+  DateTime? get until =>
+      end == null ? null : DateTime(end!.year, end!.month, end!.day + 1);
+  void dates(DateTime? from, DateTime? to) {
+    recentDays = null;
+    start = from == null ? null : day(from);
+    end = to == null ? null : day(to);
+  }
+
+  String get dateLabel => start == null || end == null
+      ? '不限'
+      : '${start!.toIso8601String().substring(0, 10)} 至 ${end!.toIso8601String().substring(0, 10)}';
+  String get summary {
+    String range(int a, int b) => b == 0
+        ? '≥$a'
+        : a == 0
+        ? '≤$b'
+        : a == b
+        ? '$a'
+        : '$a–$b';
+    return [
+      if (minPages + maxPages > 0) '页数${range(minPages, maxPages)}',
+      if (minBookmarks + maxBookmarks > 0)
+        '收藏${range(minBookmarks, maxBookmarks)}',
+      if (start != null) recentDays == null ? dateLabel : '近$recentDays天',
+      if (excludedTags.isNotEmpty) '排除 ${excludedTags.join('、')}',
+    ].join(' · ');
+  }
+
   int minPages = 0, maxPages = 0, minBookmarks = 0, maxBookmarks = 0;
   bool hd = false, hideSaved = false, hideSeen = false, following = false;
   bool get active =>
+      start != null ||
+      end != null ||
+      excludedTags.isNotEmpty ||
       kind.isNotEmpty ||
       shape.isNotEmpty ||
       minPages + maxPages + minBookmarks + maxBookmarks > 0 ||
@@ -65,9 +107,31 @@ class SearchFilters {
       hideSeen ||
       following;
   bool get valid =>
+      ((start == null && end == null) ||
+          (start != null && end != null && !start!.isAfter(end!))) &&
       (maxPages == 0 || maxPages >= minPages) &&
       (maxBookmarks == 0 || maxBookmarks >= minBookmarks);
-  bool accepts(Illusts work, Set<int> seen) {
+  bool accepts(
+    Illusts work,
+    Set<int> seen, {
+    TagLexicon lexicon = const TagLexicon(),
+  }) {
+    if (start != null || end != null) {
+      final created = DateTime.tryParse(work.createDate);
+      if (created == null ||
+          (start != null && created.isBefore(start!)) ||
+          (end != null && !created.isBefore(until!)))
+        return false;
+    }
+    if (excludedTags.isNotEmpty) {
+      final blocked = excludedTags.map(lexicon.resolve).toSet();
+      for (final tag in work.tags) {
+        if (blocked.contains(lexicon.resolve(tag.name)) ||
+            (tag.translatedName != null &&
+                blocked.contains(lexicon.resolve(tag.translatedName!))))
+          return false;
+      }
+    }
     if (kind.isNotEmpty && work.type != kind) return false;
     if (shape == '横图' && work.width <= work.height ||
         shape == '竖图' && work.height <= work.width ||
@@ -85,6 +149,10 @@ class SearchFilters {
   }
 
   Map<String, dynamic> toJson() => {
+    'recentDays': recentDays,
+    'from': start?.toIso8601String(),
+    'through': end?.toIso8601String(),
+    'exclude': excludedTags,
     'kind': kind,
     'shape': shape,
     'minP': minPages,
@@ -98,6 +166,13 @@ class SearchFilters {
   };
   SearchFilters();
   SearchFilters.fromJson(Map<String, dynamic> m) {
+    dates(
+      DateTime.tryParse(m['from'] ?? ''),
+      DateTime.tryParse(m['through'] ?? ''),
+    );
+    final days = m['recentDays'];
+    if (days is int && days > 0 && days <= 365) recent(days);
+    excludedTags = List<String>.from(m['exclude'] ?? const []);
     kind = m['kind'];
     shape = m['shape'];
     minPages = m['minP'];

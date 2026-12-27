@@ -7,6 +7,7 @@ import 'package:flutter/foundation.dart' show compute;
 import 'package:path/path.dart' as path;
 import 'package:pixez/models/illust.dart';
 import 'package:pixez/page/search/tag_query.dart';
+import 'package:pixez/page/search/search_order.dart';
 import 'package:sqflite/sqflite.dart';
 
 enum BookmarkVisibility { public, private }
@@ -481,6 +482,75 @@ class BookmarkLibraryStore {
       if (_dictionary?.$3 == task) _dictionary = null;
       return const TagLexicon();
     }
+  }
+
+  /// Narrow the ordered query result before pagination or shuffle. Read only
+  /// indexed columns; no work JSON or images need to be decoded.
+  Future<List<int>> filteredArtworkIds(
+    String input,
+    SearchFilters filters, {
+    String? folderId,
+    int? authorId,
+  }) async {
+    if (!filters.valid) throw const FormatException('Invalid search range');
+    final db = await _database;
+    final List<int> ids;
+    if (authorId != null) {
+      ids = await authorArtworkIds(authorId, folderId: folderId);
+    } else if (input.trim().isNotEmpty) {
+      ids = await searchArtworkIds(input, folderId: folderId);
+    } else {
+      if (!filters.active) return [];
+      await _refreshRule(folderId);
+      ids = await _artworkIdsMatching(db, folderId, '1', []);
+    }
+    if (!filters.active || ids.isEmpty) return ids;
+    await _ensureSearchColumns(db);
+    final conditions = <String>[];
+    final args = <int>[];
+    void bound(String clause, int value) {
+      conditions.add('AND $clause ?');
+      args.add(value);
+    }
+
+    if (filters.minPages > 0) bound('pages >=', filters.minPages);
+    if (filters.maxPages > 0) bound('pages <=', filters.maxPages);
+    if (filters.minBookmarks > 0) bound('likes >=', filters.minBookmarks);
+    if (filters.maxBookmarks > 0) bound('likes <=', filters.maxBookmarks);
+    if (filters.start != null)
+      bound('published_ms >=', filters.start!.millisecondsSinceEpoch);
+    if (filters.end != null)
+      bound('published_ms <', filters.until!.millisecondsSinceEpoch);
+    final tags = filters.excludedTags.isNotEmpty;
+    final lex = tags ? await dictionary() : const TagLexicon();
+    final accepted = <int>{};
+    final labels = <(int, String)>[];
+    for (int offset = 0; offset < ids.length; offset += 700) {
+      final chunk = ids.sublist(offset, min(offset + 700, ids.length));
+      final rows = await db.rawQuery(
+        '''
+        SELECT artwork_id ${tags ? ', tag_labels' : ''} FROM bookmark_index
+        WHERE account_id=? AND visibility IN ('public','private')
+        AND artwork_id IN (${List.filled(chunk.length, '?').join(',')})
+        ${conditions.join(' ')}
+      ''',
+        [accountId, ...chunk, ...args],
+      );
+      for (final row in rows) {
+        final id = row['artwork_id'] as int;
+        accepted.add(id);
+        if (tags) labels.add((id, row['tag_labels'] as String? ?? ''));
+      }
+    }
+    if (tags)
+      accepted.removeAll(
+        await compute(_excludedArtworkIds, (
+          labels: labels,
+          blocked: filters.excludedTags.map(lex.resolve).toSet(),
+          links: lex.links,
+        )),
+      );
+    return ids.where(accepted.contains).toList();
   }
 
   Future<List<int>> searchArtworkIds(String input, {String? folderId}) async {
@@ -1945,4 +2015,16 @@ Discovery _discover(
     similar: ids,
     shared: {for (final tag in tags) tag: shared[tag]!},
   );
+}
+
+Set<int> _excludedArtworkIds(
+  ({List<(int, String)> labels, Set<String> blocked, Map<String, String> links})
+  data,
+) {
+  final lex = TagLexicon(data.links);
+  return {
+    for (final (id, labels) in data.labels)
+      if (labels.split('\n').any((t) => data.blocked.contains(lex.resolve(t))))
+        id,
+  };
 }

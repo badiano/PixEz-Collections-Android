@@ -9,6 +9,8 @@ import 'package:flutter/foundation.dart' show listEquals;
 import 'package:flutter/services.dart' show FilteringTextInputFormatter;
 import 'package:pixez/page/search/tag_controls.dart';
 import 'package:pixez/page/search/tag_query.dart';
+import 'package:pixez/page/search/search_order.dart';
+import 'package:pixez/page/search/artwork_filters.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:pixez/component/illust_card.dart';
 import 'package:pixez/component/pixiv_image.dart';
@@ -114,6 +116,31 @@ class _BookmarkLibraryPageState extends State<BookmarkLibraryPage> {
   List<BookmarkAuthor> _authors = [];
   List<String> _tagSuggestions = [];
   TagMode _tagMode = TagMode.all;
+
+  SearchFilters _filters = SearchFilters();
+  bool get _filtered => !_searchingAuthors && _filters.active;
+
+  Future<void> _editFilters() async {
+    FocusScope.of(context).unfocus();
+    final filters = await showModalBottomSheet<SearchFilters>(
+      context: context,
+      isScrollControlled: true,
+      showDragHandle: true,
+      builder: (_) => ArtworkFilters(
+        _filters,
+        local: true,
+        viewer: widget.accountId.toString(),
+      ),
+    );
+    if (!mounted || filters == null) return;
+    _filters = filters;
+    if (widget._searchAuthor != null) {
+      _shuffled = false;
+      await _runSearch();
+    } else {
+      _scheduleSearch(_searchInput.text, submit: true);
+    }
+  }
 
   String get _searchQuery {
     final input = _searchInput.text.trim();
@@ -240,7 +267,7 @@ class _BookmarkLibraryPageState extends State<BookmarkLibraryPage> {
     _searchTimer?.cancel();
     _orderRequest++;
     setState(() {
-      _searching = input.trim().isNotEmpty;
+      _searching = input.trim().isNotEmpty || _filtered;
       _message = null;
       _authors = [];
       _tagSuggestions = [];
@@ -249,7 +276,7 @@ class _BookmarkLibraryPageState extends State<BookmarkLibraryPage> {
       _ids = [];
       _showPage(0);
     });
-    if (input.trim().isEmpty) return;
+    if (input.trim().isEmpty && !_filtered) return;
     if (submit) {
       unawaited(_runSearch(remember: true));
     } else {
@@ -267,7 +294,7 @@ class _BookmarkLibraryPageState extends State<BookmarkLibraryPage> {
     final query = _searchQuery;
     final author = widget._searchAuthor;
     final source = widget._similarSource;
-    if (source == null && author == null && query.isEmpty) return;
+    if (source == null && author == null && query.isEmpty && !_filtered) return;
     if (remember) unawaited(_rememberSearch());
     final request = ++_orderRequest;
     final folder = _searchScope;
@@ -297,9 +324,12 @@ class _BookmarkLibraryPageState extends State<BookmarkLibraryPage> {
         });
         return;
       }
-      final ids = author == null
-          ? await _library.searchArtworkIds(query, folderId: folder)
-          : await _library.authorArtworkIds(author.id, folderId: folder);
+      final ids = await _library.filteredArtworkIds(
+        query,
+        _filters,
+        folderId: folder,
+        authorId: author?.id,
+      );
       if (!mounted || request != _orderRequest) return;
       setState(() {
         _message = null;
@@ -309,6 +339,7 @@ class _BookmarkLibraryPageState extends State<BookmarkLibraryPage> {
         _showPage(0);
       });
       if (suggestTags &&
+          query.isNotEmpty &&
           author == null &&
           TagQuery.parse(query).groups.isEmpty) {
         final tags = await _library.suggestTags(query, folderId: folder);
@@ -1605,6 +1636,34 @@ class _BookmarkLibraryPageState extends State<BookmarkLibraryPage> {
             _buildActions()
           else if (_similar?.shared.isNotEmpty == true)
             _similarControls(_similar!),
+          if (search && _filtered)
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 16),
+              child: Row(
+                children: [
+                  Expanded(
+                    child: Text(
+                      _filters.summary,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: Theme.of(context).textTheme.bodySmall,
+                    ),
+                  ),
+                  TextButton(
+                    onPressed: () {
+                      _filters = SearchFilters();
+                      if (author != null) {
+                        _shuffled = false;
+                        unawaited(_runSearch());
+                      } else {
+                        _scheduleSearch(_searchInput.text, submit: true);
+                      }
+                    },
+                    child: const Text('清除筛选'),
+                  ),
+                ],
+              ),
+            ),
           if (_tagSuggestions.isNotEmpty) _buildTagSuggestions(),
           if (_indexing || _syncing || _searching || _grouping)
             const LinearProgressIndicator(),
@@ -1692,7 +1751,8 @@ class _BookmarkLibraryPageState extends State<BookmarkLibraryPage> {
   Widget _buildSearchStatus() {
     final author = widget._searchAuthor;
     final showCount =
-        !_searching && (author != null || _searchInput.text.trim().isNotEmpty);
+        !_searching &&
+        (author != null || _filtered || _searchInput.text.trim().isNotEmpty);
     final theme = Theme.of(context);
     final scope = _searchScope == null ? '全部收藏（含私密）' : (_folderName ?? '当前收藏夹');
     final compact =
@@ -1730,12 +1790,22 @@ class _BookmarkLibraryPageState extends State<BookmarkLibraryPage> {
               ],
             ),
           ),
+          if (!_searchingAuthors)
+            IconButton(
+              tooltip: _filtered ? '高级筛选 · ${_filters.summary}' : '高级筛选',
+              onPressed: _editFilters,
+              color: _filtered ? theme.colorScheme.primary : null,
+              icon: Icon(_filtered ? Icons.filter_alt : Icons.tune),
+            ),
           if (_folder != null)
             TextButton(
               onPressed: () {
                 _searchAll = !_searchAll;
-                _scheduleSearch(_searchInput.text);
-                if (author != null) unawaited(_runSearch());
+                if (author != null) {
+                  unawaited(_runSearch());
+                } else {
+                  _scheduleSearch(_searchInput.text);
+                }
               },
               child: Text(_searchAll ? '只搜当前夹' : '搜全部'),
             ),
@@ -1814,7 +1884,9 @@ class _BookmarkLibraryPageState extends State<BookmarkLibraryPage> {
   }
 
   Widget _buildSearchResults() {
-    if (widget._searchAuthor == null && _searchInput.text.trim().isEmpty) {
+    if (widget._searchAuthor == null &&
+        _searchInput.text.trim().isEmpty &&
+        !_filtered) {
       return _buildSearchHistory();
     }
     if (_searching && _orderedIds.isEmpty && _authors.isEmpty) {
@@ -2155,7 +2227,11 @@ class _BookmarkLibraryPageState extends State<BookmarkLibraryPage> {
               return _emptyState(
                 Icons.search_off_rounded,
                 '没有匹配的作品',
-                _searchScope != null ? '试试搜全部收藏，或减少筛选条件' : '试试缩短关键词，或减少必选标签',
+                _filtered
+                    ? '试试放宽高级筛选条件，或重置筛选'
+                    : _searchScope != null
+                    ? '试试搜全部收藏，或减少筛选条件'
+                    : '试试缩短关键词，或减少必选标签',
               );
             if (_realFolder)
               return _emptyState(

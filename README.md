@@ -12,6 +12,14 @@
 
 从 v13 起，应用启动和回到前台时会自动检查公开发行版，成功检查后 6 小时内不重复提醒。也可以在「更多 → 收藏版更新」随时检查，包括曾跳过的版本。点「下载更新」后可查看进度或取消。首次更新时请按系统提示允许此来源安装应用，并在安装界面确认。更新检查不会上传收藏内容、浏览记录或 Pixiv 凭据。
 
+## v33 高级筛选
+
+在线搜索结果点「高级筛选」。收藏整理打开搜索，选「作品」或进入某位作者的收藏作品，点结果数量旁的调节按钮。收藏中无需关键词也可筛选，支持限定当前收藏夹、打乱结果和一键清除。常用筛选按账号保存，在线和本机分开。
+
+收藏量和作品页数可分别设上下限，留空或填 0 表示不限。发布时间按本地日期，包含开始和结束当天。快捷时间范围在套用时按当天重算。排除标签用逗号分隔，例如 `GBC，夜景`。命中任意一项、已识别的同义标签或译名就排除，标题含该词不会单独触发排除。
+
+在线筛选作用于每批已获取的作品，若本批为空可继续查找。收藏筛选使用已索引的公开和私密作品，收藏量为索引时的数值，发布时间与收藏时间不同。
+
 ## v32 首页浏览兴趣分级
 
 「为你推荐」在下次刷新时使用本机详情页的前台停留档位。新打开的作品不足 3 秒只记历史和去重，满 3 秒轻度加权，满 12 秒提高到轻度的 3 倍基础权重，再按时间和顺序衰减。收藏仍决定长期偏好，已纳入收藏的同一件作品不再重复计入浏览兴趣。隐藏的作品和已选择减少推荐的作者不贡献近期浏览加分。
@@ -142,8 +150,8 @@ v15 将智能收藏夹的标签别名用于作品、小说的标签搜索、收�
 
 1. 准备 Flutter、Android SDK、Rust 和 Android ARM64 编译目标。在本机 Gradle 用户配置里设置 `pixezLibraryBuild=true`。
 2. 执行 `flutter pub get --no-example --enforce-lockfile`，再分别在 `plugins/rhttp/rhttp` 和项目根目录运行 `dart run build_runner build`。
-3. 运行 `flutter test test/collection_update_test.dart test/collection_migration_test.dart test/bookmark_library_store_test.dart`。使用原安装包对应的本机签名环境执行 `flutter build apk --release --target-platform android-arm64 --split-per-abi --dart-define=COLLECTIONS_VERSION=32`。收藏版沿用最初测试安装时的本机 debug 签名，换密钥后无法覆盖安装。
-4. 后续发布同步递增 Gradle 中的收藏版版本号、版本名和上述版本参数。核对应用 ID、版本号和签名证书后再上传到 GitHub Releases。使用 `v13` 这样的整数标签，先执行 `dart tool/create_collection_manifest.dart 32 PixEz-Collections-v32-arm64.apk notes.md`（第三个参数为发布说明文件），同时上传 APK 和生成的 `collections.json` 并设为最新正式版。发布后用 `dart tool/verify_collection_release.dart 32` 从公开地址下载，验证版本与 SHA-256。请勿上传密钥或包含本机登录信息的文件。
+3. 运行 `flutter test test/collection_update_test.dart test/collection_migration_test.dart test/bookmark_library_store_test.dart`。使用原安装包对应的本机签名环境执行 `flutter build apk --release --target-platform android-arm64 --split-per-abi --dart-define=COLLECTIONS_VERSION=33`。收藏版沿用最初测试安装时的本机 debug 签名，换密钥后无法覆盖安装。
+4. 后续发布同步递增 Gradle 中的收藏版版本号、版本名和上述版本参数。核对应用 ID、版本号和签名证书后再上传到 GitHub Releases。使用 `v13` 这样的整数标签，先执行 `dart tool/create_collection_manifest.dart 33 PixEz-Collections-v33-arm64.apk notes.md`（第三个参数为发布说明文件），同时上传 APK 和生成的 `collections.json` 并设为最新正式版。发布后用 `dart tool/verify_collection_release.dart 33` 从公开地址下载，验证版本与 SHA-256。请勿上传密钥或包含本机登录信息的文件。
 
 ---
 

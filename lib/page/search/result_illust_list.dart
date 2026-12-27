@@ -15,9 +15,7 @@
  */
 
 import 'dart:async';
-import 'dart:convert';
-import 'package:flutter/services.dart'
-    show FilteringTextInputFormatter, LengthLimitingTextInputFormatter;
+import 'package:pixez/page/search/artwork_filters.dart';
 import 'package:pixez/page/search/tag_controls.dart';
 import 'package:pixez/models/illust_persist.dart';
 import 'package:pixez/models/recommend.dart';
@@ -269,13 +267,27 @@ class _ResultIllustListState extends State<ResultIllustList> {
                     selected: _filters.active,
                     showCheckmark: false,
                     avatar: const Icon(Icons.tune, size: 18),
-                    label: Text(_filters.active ? '已筛选' : '作品筛选'),
+                    label: ConstrainedBox(
+                      constraints: const BoxConstraints(maxWidth: 210),
+                      child: Text(
+                        _filters.summary.isNotEmpty
+                            ? _filters.summary
+                            : _filters.active
+                            ? '已筛选'
+                            : '高级筛选',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                    ),
                     onSelected: (_) async {
                       final filters = await showModalBottomSheet<SearchFilters>(
                         context: context,
                         isScrollControlled: true,
                         showDragHandle: true,
-                        builder: (_) => _ArtworkFilters(_filters),
+                        builder: (_) => ArtworkFilters(
+                          _filters,
+                          viewer: accountStore.now?.userId,
+                        ),
                       );
                       if (filters != null && mounted)
                         setState(() {
@@ -401,32 +413,20 @@ class _ResultIllustListState extends State<ResultIllustList> {
           _buildShowDateRange(context);
           return;
         }
-        final now = DateTime.now();
         setState(() {
-          _dateTimeRange = switch (preset) {
-            SearchDatePreset.none => null,
-            SearchDatePreset.day1 => DateTimeRange(
-              start: now.subtract(const Duration(days: 1)),
-              end: now,
-            ),
-            SearchDatePreset.week1 => DateTimeRange(
-              start: now.subtract(const Duration(days: 7)),
-              end: now,
-            ),
-            SearchDatePreset.month1 => DateTimeRange(
-              start: now.subtract(const Duration(days: 30)),
-              end: now,
-            ),
-            SearchDatePreset.month6 => DateTimeRange(
-              start: now.subtract(const Duration(days: 180)),
-              end: now,
-            ),
-            SearchDatePreset.year1 => DateTimeRange(
-              start: now.subtract(const Duration(days: 365)),
-              end: now,
-            ),
-            SearchDatePreset.custom => _dateTimeRange,
+          final days = switch (preset) {
+            SearchDatePreset.day1 => 1,
+            SearchDatePreset.week1 => 7,
+            SearchDatePreset.month1 => 30,
+            SearchDatePreset.month6 => 180,
+            SearchDatePreset.year1 => 365,
+            _ => 0,
           };
+          if (days == 0) {
+            _dateTimeRange = null;
+          } else {
+            _filters.recent(days);
+          }
         });
         _changeQueryParams();
       },
@@ -441,7 +441,11 @@ class _ResultIllustListState extends State<ResultIllustList> {
     );
   }
 
-  DateTimeRange? _dateTimeRange;
+  DateTimeRange? get _dateTimeRange => _filters.start == null
+      ? null
+      : DateTimeRange(start: _filters.start!, end: _filters.end!);
+  set _dateTimeRange(DateTimeRange? dates) =>
+      _filters.dates(dates?.start, dates?.end);
 
   Future _buildShowDateRange(BuildContext context) async {
     DateTimeRange? dateTimeRange = await showDateRangePicker(
@@ -467,10 +471,12 @@ class _ResultIllustListState extends State<ResultIllustList> {
     final order = _order;
     final target = searchTarget;
     final tagSearch = target != search_target[2];
-    final filters = _filters;
+    final filters = SearchFilters.fromJson(_filters.toJson());
     final sort = selectSort;
     final star = _starValue;
-    final dates = _dateTimeRange;
+    final dates = filters.start == null
+        ? null
+        : DateTimeRange(start: filters.start!, end: filters.end!);
     final bounds = _bookmarkNumList;
     final ai = searchAIType;
     final viewer = int.tryParse(accountStore.now?.userId ?? '');
@@ -489,7 +495,9 @@ class _ResultIllustListState extends State<ResultIllustList> {
             )
           : null,
       orderPage: (page) => orderSearchPage(
-        page.where((work) => filters.accepts(work, seen)).toList(),
+        page
+            .where((work) => filters.accepts(work, seen, lexicon: lexicon))
+            .toList(),
         query,
         order,
         lexicon: lexicon,
@@ -500,7 +508,8 @@ class _ResultIllustListState extends State<ResultIllustList> {
       futureGet: (force) async {
         seen.clear();
         interests.clear();
-        if (tagSearch) lexicon = await searchLexicon();
+        if (tagSearch || filters.excludedTags.isNotEmpty)
+          lexicon = await searchLexicon();
         if (viewer != null && order == SearchOrder.personal) {
           profile = HomeInterests()
             ..memory = FeedMemory(viewer)
@@ -971,167 +980,6 @@ class _ResultIllustSortWidgetState extends State<ResultIllustSortWidget> {
           right: 8,
         ),
         alignment: Alignment.centerLeft,
-      ),
-    );
-  }
-}
-
-class _ArtworkFilters extends StatefulWidget {
-  const _ArtworkFilters(this.initial);
-  final SearchFilters initial;
-  @override
-  State<_ArtworkFilters> createState() => _ArtworkFiltersState();
-}
-
-class _ArtworkFiltersState extends State<_ArtworkFilters> {
-  late SearchFilters f = SearchFilters.fromJson(widget.initial.toJson());
-  String get _preset => 'artwork_filters_${accountStore.now?.userId}';
-  bool save = false;
-  int revision = 0;
-  Widget number(String label, int value, void Function(int) update) => Expanded(
-    child: TextFormField(
-      key: ValueKey('$revision$label'),
-      initialValue: value == 0 ? '' : value.toString(),
-      keyboardType: TextInputType.number,
-      inputFormatters: [
-        FilteringTextInputFormatter.digitsOnly,
-        LengthLimitingTextInputFormatter(8),
-      ],
-      decoration: InputDecoration(
-        labelText: label,
-        hintText: '不限',
-        border: const OutlineInputBorder(),
-      ),
-      onChanged: (text) => setState(() => update(int.tryParse(text) ?? 0)),
-    ),
-  );
-  Widget toggle(String label, bool value, void Function(bool) update) =>
-      FilterChip(
-        label: Text(label),
-        selected: value,
-        onSelected: (v) => setState(() => update(v)),
-      );
-  Widget choices(
-    Map<String, String> options,
-    String selected,
-    void Function(String) update,
-  ) => Wrap(
-    spacing: 8,
-    children: [
-      for (final pair in options.entries)
-        ChoiceChip(
-          showCheckmark: false,
-          label: Text(pair.value),
-          selected: selected == pair.key,
-          onSelected: (_) => setState(() => update(pair.key)),
-        ),
-    ],
-  );
-  @override
-  Widget build(BuildContext context) {
-    final preset = Prefer.getString(_preset);
-    return SafeArea(
-      child: SingleChildScrollView(
-        padding: EdgeInsets.fromLTRB(
-          18,
-          0,
-          18,
-          16 + MediaQuery.viewInsetsOf(context).bottom,
-        ),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            Row(
-              children: [
-                Expanded(
-                  child: Text(
-                    '作品筛选',
-                    style: Theme.of(context).textTheme.titleLarge,
-                  ),
-                ),
-                if (preset != null)
-                  TextButton(
-                    onPressed: () => setState(() {
-                      revision++;
-                      f = SearchFilters.fromJson(jsonDecode(preset));
-                    }),
-                    child: const Text('套用常用'),
-                  ),
-                TextButton(
-                  onPressed: () => setState(() {
-                    revision++;
-                    f = SearchFilters();
-                    save = false;
-                  }),
-                  child: const Text('重置'),
-                ),
-              ],
-            ),
-            choices(
-              {'': '全部类型', 'illust': '插画', 'manga': '漫画', 'ugoira': '动图'},
-              f.kind,
-              (v) => f.kind = v,
-            ),
-            choices(
-              {'': '全部方向', '横图': '横图', '竖图': '竖图', '方图': '方图'},
-              f.shape,
-              (v) => f.shape = v,
-            ),
-            const SizedBox(height: 16),
-            Row(
-              children: [
-                number('最少页数', f.minPages, (v) => f.minPages = v),
-                const SizedBox(width: 12),
-                number('最多页数', f.maxPages, (v) => f.maxPages = v),
-              ],
-            ),
-            const SizedBox(height: 16),
-            Row(
-              children: [
-                number('最低收藏量', f.minBookmarks, (v) => f.minBookmarks = v),
-                const SizedBox(width: 12),
-                number('最高收藏量', f.maxBookmarks, (v) => f.maxBookmarks = v),
-              ],
-            ),
-            if (!f.valid)
-              Text(
-                '上限不能低于下限',
-                style: TextStyle(color: Theme.of(context).colorScheme.error),
-              ),
-            const SizedBox(height: 12),
-            Wrap(
-              spacing: 8,
-              children: [
-                toggle('短边 ≥ 1080px', f.hd, (v) => f.hd = v),
-                toggle('隐藏已收藏', f.hideSaved, (v) => f.hideSaved = v),
-                toggle('隐藏已浏览', f.hideSeen, (v) => f.hideSeen = v),
-                toggle('只看已关注', f.following, (v) => f.following = v),
-              ],
-            ),
-            CheckboxListTile(
-              contentPadding: EdgeInsets.zero,
-              controlAffinity: ListTileControlAffinity.leading,
-              title: const Text('将本页条件存为常用筛选'),
-              value: save,
-              onChanged: (v) => setState(() => save = v ?? false),
-            ),
-            Text(
-              '在已获取的作品中筛选。日期、AI 作品等条件仍可在上方调整。',
-              style: Theme.of(context).textTheme.bodySmall,
-            ),
-            const SizedBox(height: 12),
-            FilledButton(
-              onPressed: !f.valid
-                  ? null
-                  : () async {
-                      if (save)
-                        await Prefer.setString(_preset, jsonEncode(f.toJson()));
-                      if (context.mounted) Navigator.pop(context, f);
-                    },
-              child: const Text('应用筛选'),
-            ),
-          ],
-        ),
       ),
     );
   }

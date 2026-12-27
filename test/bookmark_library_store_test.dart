@@ -1,3 +1,4 @@
+import 'package:pixez/page/search/artwork_filters.dart';
 import 'package:pixez/page/picture/reading_session.dart';
 import 'dart:convert';
 import 'package:pixez/page/search/alias_page.dart';
@@ -47,6 +48,181 @@ void main() {
     await database.close();
     await databaseFactory.deleteDatabase(path);
   });
+
+  test(
+    'advanced search combines inclusive dates, pages, bookmarks and excluded aliases',
+    () async {
+      final store = BookmarkLibraryStore(3301);
+      final filters = SearchFilters()
+        ..dates(DateTime(2025, 12, 31), DateTime(2026, 1, 1))
+        ..minBookmarks = 100
+        ..maxBookmarks = 300
+        ..minPages = 2
+        ..maxPages = 5
+        ..excludedTags = ['gbc', '森林'];
+      final copy = SearchFilters.fromJson(jsonDecode(jsonEncode(filters)));
+      expect(copy.summary, filters.summary);
+      final old = filters.toJson()
+        ..remove('from')
+        ..remove('through')
+        ..remove('exclude');
+      expect(SearchFilters.fromJson(old).excludedTags, isEmpty);
+      Illusts art(int id) => _artwork(id)
+        ..user.id = 42
+        ..title = 'GBC 星星'
+        ..pageCount = 2
+        ..totalBookmarks = 100
+        ..createDate = '2025-12-31T00:00:00';
+      final batch = [
+        art(1),
+        art(2)
+          ..createDate = '2026-01-01T23:59:59.999'
+          ..pageCount = 5
+          ..totalBookmarks = 300,
+        art(3)..createDate = '2026-01-02T00:00:00',
+        art(4)..createDate = '2025-12-30T23:59:59',
+        art(5)..tags = [Tags(name: 'ガルクラ')],
+        art(6)..tags = [Tags(name: 'woods', translatedName: '森林')],
+        art(7)..pageCount = 6,
+        art(8)..totalBookmarks = 99,
+        art(9)..createDate = '',
+        art(10)..totalBookmarks = 301,
+        art(11)..pageCount = 1,
+      ];
+      expect(batch.where((w) => copy.accepts(w, {})).map((w) => w.id), [1, 2]);
+      await store.savePage(
+        visibility: BookmarkVisibility.public,
+        requestedUrl: null,
+        nextUrl: null,
+        artworks: batch,
+      );
+      await store.savePage(
+        visibility: BookmarkVisibility.private,
+        requestedUrl: null,
+        nextUrl: null,
+        artworks: [art(12)..user.id = 43],
+      );
+      final folder = await store.createFolder('星星');
+      await store.addToFolder(folder, [2, 5, 12]);
+      expect(
+        await store.filteredArtworkIds('', filters),
+        unorderedEquals([1, 2, 12]),
+      );
+      expect(
+        await store.filteredArtworkIds('星星', filters, folderId: folder),
+        unorderedEquals([2, 12]),
+      );
+      expect(
+        await store.filteredArtworkIds('', filters, folderId: unfiledFolder),
+        [1],
+      );
+      expect(await store.filteredArtworkIds('', filters, authorId: 42), [1, 2]);
+      expect(
+        await store.filteredArtworkIds(
+          'https://www.pixiv.net/artworks/5',
+          filters,
+        ),
+        isEmpty,
+      );
+      expect(
+        await store.filteredArtworkIds('星星', SearchFilters()),
+        await store.searchArtworkIds('星星'),
+      );
+      expect(await store.filteredArtworkIds('', SearchFilters()), isEmpty);
+      filters.maxPages = 1;
+      await expectLater(
+        store.filteredArtworkIds('', filters),
+        throwsFormatException,
+      );
+    },
+  );
+  test('advanced filters keep order across SQL chunks', () async {
+    final store = BookmarkLibraryStore(3302);
+    await store.savePage(
+      visibility: BookmarkVisibility.public,
+      requestedUrl: null,
+      nextUrl: null,
+      artworks: [
+        for (int i = 1; i <= 713; i++) _artwork(i)..totalBookmarks = i,
+      ],
+    );
+    final ids = await store.filteredArtworkIds(
+      '',
+      SearchFilters()..minBookmarks = 699,
+    );
+    expect(ids, [for (int i = 699; i <= 713; i++) i]);
+  });
+
+  testWidgets(
+    'filter draft, date preset, reset, saved tags and invalid ranges',
+    (tester) async {
+      SharedPreferences.setMockInitialValues({});
+      await Prefer.init();
+      final initial = SearchFilters();
+      SearchFilters? result;
+      await tester.pumpWidget(
+        _navigationApp(
+          pixez_ui.Scaffold(
+            body: pixez_ui.Builder(
+              builder: (context) => pixez_ui.TextButton(
+                onPressed: () async {
+                  result = await pixez_ui.showModalBottomSheet<SearchFilters>(
+                    context: context,
+                    isScrollControlled: true,
+                    builder: (_) =>
+                        ArtworkFilters(initial, local: true, viewer: '3303'),
+                  );
+                },
+                child: const pixez_ui.Text('open'),
+              ),
+            ),
+          ),
+        ),
+      );
+      Future<void> tap(String text) async {
+        await tester.ensureVisible(find.text(text));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text(text));
+        await tester.pumpAndSettle();
+      }
+
+      await tap('open');
+      await tap('近7天');
+      final fields = find.byType(pixez_ui.TextFormField);
+      await tester.enterText(fields.at(0), '10');
+      await tester.enterText(fields.at(1), '3');
+      await tester.pump();
+      expect(
+        tester
+            .widget<pixez_ui.FilledButton>(
+              find.widgetWithText(pixez_ui.FilledButton, '应用筛选'),
+            )
+            .onPressed,
+        isNull,
+      );
+      await tester.enterText(fields.at(1), '12');
+      await tester.enterText(
+        find.byType(pixez_ui.TextField).last,
+        'gbc，天空, Girls Band Cry，',
+      );
+      await tester.pump();
+      await tap('将本页条件存为常用筛选');
+      await tap('应用筛选');
+      expect(initial.active, isFalse);
+      expect(result!.excludedTags, ['gbc', '天空', 'Girls Band Cry']);
+      expect(result!.start, isNotNull);
+      final summary = result!.summary;
+      await tap('open');
+      await tap('套用常用');
+      await tap('应用筛选');
+      expect(result!.summary, summary);
+      await tap('open');
+      await tap('套用常用');
+      await tap('重置');
+      await tap('应用筛选');
+      expect(result!.active, isFalse);
+    },
+  );
 
   testWidgets('only selected foreground detail time counts, then stops', (
     tester,
@@ -430,13 +606,15 @@ void main() {
   });
 
   test('feedback survives restart and restores only selected IDs', () async {
-    SharedPreferences.setMockInitialValues({
-      'feed_memory_3101': jsonEncode({
+    SharedPreferences.setMockInitialValues({});
+    await Prefer.init();
+    await Prefer.setString(
+      'feed_memory_3101',
+      jsonEncode({
         'hidden': [11],
         'less': [12],
       }),
-    });
-    await Prefer.init();
+    );
     final memory = FeedMemory(3101);
     final art = _artwork(21)
       ..user.id = 31
@@ -2571,6 +2749,21 @@ void main() {
     await tester.tap(find.byTooltip('搜索收藏'));
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 350));
+    await tester.tap(find.byTooltip('高级筛选'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 500));
+    await tester.enterText(find.byType(pixez_ui.TextField).last, '冬景，');
+    await tester.pump();
+    await tester.runAsync(() async {
+      await tester.tap(find.text('应用筛选'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 500));
+      await _waitFor(tester, find.byKey(const pixez_ui.ValueKey(557)));
+    });
+    expect(visibleIds(), [557, 558]);
+    await tester.tap(find.text('清除筛选'));
+    await tester.pump();
+    expect(find.byTooltip('高级筛选'), findsOneWidget);
     await tester.enterText(find.byType(pixez_ui.TextField), 'artwork 555');
     await tester.runAsync(() async {
       await tester.testTextInput.receiveAction(TextInputAction.search);
