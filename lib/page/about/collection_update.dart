@@ -122,11 +122,13 @@ class _CollectionUpdateDialogState extends State<CollectionUpdateDialog> {
         _release = release;
         _stage = release == null ? _Stage.current : _Stage.offered;
       });
-    } catch (_) {
+    } catch (error) {
       if (mounted)
         setState(() {
           _stage = _Stage.failed;
-          _error = '无法获取 GitHub 最新版本，请检查网络后重试。';
+          _error = error is UpdateRateLimited
+              ? '更新清单暂时不可用，GitHub 查询次数也已用完。请稍后再试。'
+              : '无法获取更新清单和 GitHub 版本信息，请检查网络后重试。';
         });
     }
   }

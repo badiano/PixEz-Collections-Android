@@ -327,7 +327,12 @@ class HomeInterests {
     return evidence * (quality * 20 + exposure * 2.5);
   }
 
-  List<Illusts> rank(List<Illusts> candidates, Set<int> shown, int limit) {
+  List<Illusts> rank(
+    List<Illusts> candidates,
+    Set<int> shown,
+    int limit, {
+    List<Illusts>? reserve,
+  }) {
     if (shown.isEmpty) {
       _tail.clear();
       _discovered.clear();
@@ -400,6 +405,24 @@ class HomeInterests {
       final work = pick.work;
       counts[work.user.id] = (counts[work.user.id] ?? 0) + 1;
       result.add(work);
+    }
+    if (reserve != null) {
+      // Only unused new candidates can move forward, for one page at most.
+      final previous = reserve.map((w) => w.id).toSet();
+      pool.removeWhere(
+        (item) =>
+            item.repeat ||
+            previous.contains(item.work.id) ||
+            memory?.less.contains(item.work.user.id) == true,
+      );
+      pool.sort(
+        (a, b) => b.score.compareTo(a.score) != 0
+            ? b.score.compareTo(a.score)
+            : b.discovery.compareTo(a.discovery),
+      );
+      reserve
+        ..clear()
+        ..addAll(pool.take(24).map((item) => item.work));
     }
     return result;
   }
@@ -481,6 +504,7 @@ class HomeRecommendations {
   final _random = Random();
   final _shown = <int>{};
   final _seeds = <int>[];
+  final _reserve = <Illusts>[];
   HomeInterests _profile = HomeInterests();
 
   bool get _active => accountStore.now?.userId == viewer.toString();
@@ -564,6 +588,7 @@ class HomeRecommendations {
         ..addAll(ordered);
     }
     _shown.clear();
+    _reserve.clear();
   }
 
   Future<List<Illusts>> prepare(List<Illusts> original, bool first) async {
@@ -598,7 +623,7 @@ class HomeRecommendations {
               !work.hateByUser(),
         )
         .take(10);
-    final candidates = [...original, ...related, ...additions]
+    final candidates = [...original, ...related, ...additions, ..._reserve]
         .where(
           (work) =>
               work.visible &&
@@ -607,7 +632,12 @@ class HomeRecommendations {
               !work.hateByUser(),
         )
         .toList();
-    final result = _profile.rank(candidates, _shown, max(24, original.length));
+    final result = _profile.rank(
+      candidates,
+      _shown,
+      max(24, original.length),
+      reserve: _reserve,
+    );
     _shown.addAll(result.map((work) => work.id));
     memory.remember(result.map((work) => work.id));
     try {

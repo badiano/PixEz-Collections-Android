@@ -47,6 +47,36 @@ void main() {
     await databaseFactory.deleteDatabase(path);
   });
 
+  test('home reserve is bounded, expires and rechecks feedback', () {
+    final memory = FeedMemory(3001);
+    final feed = HomeInterests()..memory = memory;
+    final reserve = <Illusts>[];
+    final candidates = [
+      for (var i = 1; i <= 40; i++)
+        _artwork(i)
+          ..user.id = i
+          ..isBookmarked = false,
+    ];
+    memory
+      ..hidden.add(7)
+      ..less.add(8)
+      ..remember([9]);
+    final page = feed.rank(candidates, {}, 2, reserve: reserve);
+    final shown = page.map((w) => w.id).toSet();
+    expect(reserve, hasLength(24));
+    expect(reserve.any((w) => {...shown, 7, 8, 9}.contains(w.id)), isFalse);
+    final blocked = reserve.first.id;
+    memory.hidden.add(blocked);
+    final next = feed.rank(
+      [...reserve, ...reserve],
+      shown,
+      5,
+      reserve: reserve,
+    );
+    expect(next.map((w) => w.id).toSet(), hasLength(5));
+    expect(next.any((w) => w.id == blocked || shown.contains(w.id)), isFalse);
+    expect(reserve, isEmpty);
+  });
   test('compare a fixed two-page feed across versions', () {
     final profile = HomeInterests()..memory = FeedMemory(2900);
     final shown = <int>{};

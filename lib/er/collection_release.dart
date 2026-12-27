@@ -8,6 +8,9 @@ import 'package:crypto/crypto.dart';
 const _repo = 'badiano/PixEz-Collections-Android';
 const releaseApi = 'https://api.github.com/repos/$_repo/releases/latest';
 
+const releaseManifest =
+    'https://github.com/$_repo/releases/latest/download/collections.json';
+
 class CollectionRelease {
   final int version;
   final String notes;
@@ -62,7 +65,14 @@ bool trustedAssetUri(Uri uri) =>
       'github-releases.githubusercontent.com',
     }.contains(uri.host);
 
+class UpdateRateLimited implements Exception {}
+
 class ReleaseClient {
+  ReleaseClient({Future<Map<String, dynamic>> Function(Uri)? readMetadata})
+    : _reader = readMetadata;
+  final Future<Map<String, dynamic>> Function(Uri)? _reader;
+  bool usedManifest = false;
+
   final HttpClient _http = HttpClient()
     ..userAgent = 'PixEz-Collections-Android'
     ..connectionTimeout = const Duration(seconds: 12);
@@ -90,6 +100,13 @@ class ReleaseClient {
       if (response.statusCode == 200) return response;
       final location = response.headers.value('location');
       if (!asset || !response.isRedirect || location == null) {
+        unawaited(response.drain<void>().catchError((Object _) {}));
+        if (response.statusCode == 429 ||
+            (response.statusCode == 403 &&
+                (response.headers.value('x-ratelimit-remaining') == '0' ||
+                    response.headers.value('retry-after') != null))) {
+          throw UpdateRateLimited();
+        }
         throw HttpException('GitHub HTTP ${response.statusCode}');
       }
       await response.drain<void>().timeout(const Duration(seconds: 10));
@@ -98,16 +115,38 @@ class ReleaseClient {
     throw const HttpException('Too many redirects');
   }
 
+  Future<Map<String, dynamic>> _read(Uri uri) async {
+    final response = await _get(uri, asset: uri.host == 'github.com');
+    var size = 0;
+    final data = response.map((chunk) {
+      size += chunk.length;
+      if (size > 512 * 1024) throw const FormatException();
+      return chunk;
+    });
+    final body = await utf8.decoder.bind(data).join();
+    return jsonDecode(body) as Map<String, dynamic>;
+  }
+
   Future<CollectionRelease?> latest(int installed) async {
-    final response = await _get(Uri.parse(releaseApi));
-    final body = await utf8.decoder
-        .bind(response)
-        .join()
-        .timeout(const Duration(seconds: 15));
-    return CollectionRelease.parse(
-      jsonDecode(body) as Map<String, dynamic>,
-      installed,
-    );
+    final read = _reader ?? _read;
+    usedManifest = false;
+    // Release attachments do not consume the anonymous REST quota.
+    // Validate the entire attachment even when it claims we are current.
+    try {
+      final data = await read(
+        Uri.parse(releaseManifest),
+      ).timeout(const Duration(seconds: 10));
+      final release = CollectionRelease.parse(data, 0);
+      if (release == null) throw const FormatException();
+      usedManifest = true;
+      return release.version > installed ? release : null;
+    } catch (_) {
+      if (_closed) rethrow;
+    }
+    final data = await read(
+      Uri.parse(releaseApi),
+    ).timeout(const Duration(seconds: 15));
+    return CollectionRelease.parse(data, installed);
   }
 
   Future<File> download(

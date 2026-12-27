@@ -25,6 +25,77 @@ Map<String, dynamic> metadata() => {
 };
 
 void main() {
+  test(
+    'manifest handles upgrade and current checks without REST quota',
+    () async {
+      final calls = <String>[];
+      final client = ReleaseClient(
+        readMetadata: (uri) async {
+          calls.add(uri.toString());
+          if (uri.host == 'api.github.com') throw UpdateRateLimited();
+          return metadata();
+        },
+      );
+      addTearDown(client.close);
+      expect((await client.latest(13))?.version, 14);
+      expect(await client.latest(14), isNull);
+      expect(await client.latest(15), isNull);
+      expect(calls, [releaseManifest, releaseManifest, releaseManifest]);
+      expect(client.usedManifest, isTrue);
+    },
+  );
+  test(
+    'missing, invalid and draft manifests fall back to stable metadata',
+    () async {
+      for (final mode in ['missing', 'digest', 'draft', 'host']) {
+        final calls = <String>[];
+        final client = ReleaseClient(
+          readMetadata: (uri) async {
+            calls.add(uri.toString());
+            if (uri.toString() == releaseApi) return metadata();
+            if (mode == 'missing') throw const HttpException('404');
+            final data = metadata();
+            if (mode == 'draft') data['draft'] = true;
+            if (mode == 'digest') data['assets'][1]['digest'] = 'bad';
+            if (mode == 'host')
+              data['assets'][1]['browser_download_url'] =
+                  'https://example.org/malicious.apk';
+            return data;
+          },
+        );
+        addTearDown(client.close);
+        expect(
+          (await client.latest(13))?.hash,
+          sha256.convert(bytes).toString(),
+        );
+        expect(client.usedManifest, isFalse);
+        expect(calls, [releaseManifest, releaseApi]);
+      }
+    },
+  );
+  test('both channels failing is not reported as already up to date', () async {
+    final client = ReleaseClient(
+      readMetadata: (uri) async {
+        if (uri.toString() == releaseApi) throw UpdateRateLimited();
+        throw const HttpException('404');
+      },
+    );
+    addTearDown(client.close);
+    await expectLater(client.latest(13), throwsA(isA<UpdateRateLimited>()));
+  });
+  test('closing a check prevents fallback requests', () async {
+    late ReleaseClient client;
+    var calls = 0;
+    client = ReleaseClient(
+      readMetadata: (uri) async {
+        calls++;
+        client.close();
+        throw const HttpException('cancelled');
+      },
+    );
+    await expectLater(client.latest(13), throwsA(isA<HttpException>()));
+    expect(calls, 1);
+  });
   final next = CollectionRelease.parse(metadata(), 13)!;
   test(
     'only newer stable releases notify, version comparisons are numeric',
