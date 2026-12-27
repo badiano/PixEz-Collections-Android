@@ -58,8 +58,121 @@ class _FeedPreferencesState extends State<FeedPreferences> {
     subtitle: Text(names.isEmpty ? '暂无可用标签' : '查看并调整前 ${names.length} 个标签'),
     children: [for (final name in names) _tagRow(widget.resolve(name), name)],
   );
+  final restoreWorks = <int>{};
+  final restoreAuthors = <int>{};
+
+  Future<void> _manage(bool works) async {
+    final memory = widget.memory;
+    final target = works ? restoreWorks : restoreAuthors;
+    final ids = (works ? memory.hidden : memory.less)
+        .toList()
+        .reversed
+        .toList();
+    final names = works ? memory.hiddenTitles : memory.authorNames;
+    final pending = {...target};
+    var query = '';
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, update) {
+          final matches = ids
+              .where(
+                (id) =>
+                    id.toString().contains(query) ||
+                    (names[id] ?? '').toLowerCase().contains(query),
+              )
+              .toList();
+          return AlertDialog(
+            title: Text(works ? '恢复隐藏作品' : '恢复作者推荐'),
+            content: SizedBox(
+              width: 420,
+              height: 360,
+              child: Column(
+                children: [
+                  TextField(
+                    decoration: InputDecoration(
+                      hintText: works ? '搜索标题或作品 ID' : '搜索作者名或 ID',
+                      prefixIcon: const Icon(Icons.search),
+                    ),
+                    onChanged: (value) =>
+                        update(() => query = value.trim().toLowerCase()),
+                  ),
+                  Expanded(
+                    child: matches.isEmpty
+                        ? const Center(child: Text('没有匹配的记录'))
+                        : ListView.builder(
+                            itemCount: matches.length,
+                            itemBuilder: (_, index) {
+                              final id = matches[index];
+                              final label = names[id];
+                              return CheckboxListTile(
+                                contentPadding: EdgeInsets.zero,
+                                title: Text(
+                                  label == null || label.isEmpty
+                                      ? (works ? '作品' : '作者')
+                                      : label,
+                                  maxLines: 2,
+                                  overflow: TextOverflow.ellipsis,
+                                ),
+                                subtitle: Text('ID $id'),
+                                value: pending.contains(id),
+                                onChanged: (checked) => update(() {
+                                  if (checked == true) {
+                                    pending.add(id);
+                                  } else {
+                                    pending.remove(id);
+                                  }
+                                }),
+                              );
+                            },
+                          ),
+                  ),
+                ],
+              ),
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(ctx),
+                child: const Text('取消'),
+              ),
+              FilledButton(
+                onPressed: () => Navigator.pop(ctx, true),
+                child: Text('选好（${pending.length}）'),
+              ),
+            ],
+          );
+        },
+      ),
+    );
+    if (mounted && ok == true)
+      setState(() {
+        target
+          ..clear()
+          ..addAll(pending);
+      });
+  }
+
+  Widget _manageRow(bool works) {
+    final count = works
+        ? widget.memory.hidden.length
+        : widget.memory.less.length;
+    final pending = works ? restoreWorks.length : restoreAuthors.length;
+    return ListTile(
+      contentPadding: EdgeInsets.zero,
+      title: Text(works ? '已隐藏的作品' : '减少推荐的作者'),
+      subtitle: pending == 0 ? null : Text('应用后恢复 $pending 项'),
+      trailing: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [Text('$count'), const Icon(Icons.chevron_right)],
+      ),
+      onTap: () => _manage(works),
+    );
+  }
+
   void apply() {
     final memory = widget.memory;
+    restoreWorks.forEach(memory.restoreWork);
+    restoreAuthors.forEach(memory.restoreAuthor);
     memory.style = style;
     memory.useRecent = useRecent;
     memory.fresh = fresh;
@@ -118,6 +231,13 @@ class _FeedPreferencesState extends State<FeedPreferences> {
                       onChanged: (v) => setState(() => fresh = v),
                     ),
                     const Divider(),
+                    if (widget.memory.hidden.isNotEmpty ||
+                        widget.memory.less.isNotEmpty) ...[
+                      Text('推荐反馈', style: theme.textTheme.titleMedium),
+                      if (widget.memory.hidden.isNotEmpty) _manageRow(true),
+                      if (widget.memory.less.isNotEmpty) _manageRow(false),
+                      const Divider(),
+                    ],
                     Text('兴趣画像', style: theme.textTheme.titleMedium),
                     const Text('按本机索引与近期记录估算，包含私密收藏。展开后可调整推荐。'),
                     _topics('收藏偏好', widget.bookmarkTopics),

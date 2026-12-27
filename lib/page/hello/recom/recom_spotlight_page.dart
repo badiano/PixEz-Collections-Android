@@ -72,6 +72,7 @@ class _HomeFeedState extends State<_HomeFeed>
   late TagQuery _topics;
   late bool _personal;
   bool _busy = false;
+  int _feedGeneration = 0;
 
   HomeRecommendations? _personalSource;
 
@@ -187,24 +188,65 @@ class _HomeFeedState extends State<_HomeFeed>
       if (ok != true || !mounted) return;
       await memory.reset();
     } else {
-      if (action == 'hide') {
-        memory.hidden.add(work.id);
-        runInAction(
-          () => _lightingStore.iStores.removeWhere(
-            (s) => s.illusts?.id == work.id,
-          ),
-        );
-      } else if (!memory.less.remove(work.user.id)) {
-        memory.less.add(work.user.id);
+      final hide = action == 'hide';
+      final generation = _feedGeneration;
+      final list = _lightingStore.iStores;
+      final index = list.indexWhere((s) => s.illusts?.id == work.id);
+      final item = index < 0 ? null : list[index];
+      final wasReduced = memory.less.contains(work.user.id);
+      if (hide) {
+        memory.hide(work);
+        if (item != null) runInAction(() => list.removeAt(index));
+      } else if (wasReduced) {
+        memory.restoreAuthor(work.user.id);
+      } else {
+        memory.reduce(work);
       }
       await memory.save();
+      if (!mounted || source != _personalSource) return;
+      ScaffoldMessenger.of(context)
+        ..hideCurrentSnackBar()
+        ..showSnackBar(
+          SnackBar(
+            content: Text(
+              hide
+                  ? '已隐藏这件作品'
+                  : wasReduced
+                  ? '已恢复推荐此作者'
+                  : '已减少推荐此作者',
+            ),
+            action: SnackBarAction(
+              label: '撤销',
+              onPressed: () async {
+                if (!mounted || source != _personalSource) return;
+                if (hide) {
+                  if (!memory.hidden.contains(work.id)) return;
+                  memory.restoreWork(work.id);
+                  if (item != null &&
+                      generation == _feedGeneration &&
+                      identical(list, _lightingStore.iStores) &&
+                      !source.excluded(work) &&
+                      !list.any((s) => s.illusts?.id == work.id)) {
+                    runInAction(
+                      () => list.insert(min(index, list.length), item),
+                    );
+                  }
+                } else if (wasReduced) {
+                  memory.reduce(work);
+                } else {
+                  memory.restoreAuthor(work.user.id);
+                }
+                await memory.save();
+              },
+            ),
+          ),
+        );
+      return;
     }
     if (mounted)
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text(action == 'hide' ? '已从个性化推荐隐藏' : '偏好已更新，后续推荐生效'),
-        ),
-      );
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(const SnackBar(content: Text('已重置推荐记录与反馈')));
   }
 
   ApiForceSource _source() {
@@ -225,6 +267,7 @@ class _HomeFeedState extends State<_HomeFeed>
   Future<void>? _pendingLoad;
   Future<void> _load({bool more = false}) async {
     if (_busy || !mounted) return;
+    if (!more) _feedGeneration++;
     setState(() => _busy = true);
     try {
       _pendingLoad = more

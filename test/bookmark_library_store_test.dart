@@ -244,6 +244,128 @@ void main() {
     );
   });
 
+  test('feedback survives restart and restores only selected IDs', () async {
+    SharedPreferences.setMockInitialValues({
+      'feed_memory_3101': jsonEncode({
+        'hidden': [11],
+        'less': [12],
+      }),
+    });
+    await Prefer.init();
+    final memory = FeedMemory(3101);
+    final art = _artwork(21)
+      ..user.id = 31
+      ..user.name = '画师甲';
+    memory
+      ..hide(art)
+      ..reduce(art)
+      ..remember([11, 21])
+      ..liked.add('sea');
+    await memory.save();
+    final restored = FeedMemory(3101);
+    expect(restored.hiddenTitles[21], 'Artwork 21');
+    expect(restored.authorNames[31], '画师甲');
+    expect(FeedMemory(3102).hiddenTitles, isEmpty);
+    restored
+      ..restoreWork(21)
+      ..restoreAuthor(31);
+    await restored.save();
+    final after = FeedMemory(3101);
+    expect(after.hidden, {11});
+    expect(after.less, {12});
+    expect(after.seen.keys, [11]);
+    expect(after.hiddenTitles, isEmpty);
+    expect(after.authorNames, isEmpty);
+    expect(after.liked, {'sea'});
+    await memory.reset();
+    expect(FeedMemory(3101).authorNames, isEmpty);
+    expect(FeedMemory(3101).hiddenTitles, isEmpty);
+  });
+
+  testWidgets(
+    'feedback selection filters names and IDs and commits only on apply',
+    (tester) async {
+      SharedPreferences.setMockInitialValues({});
+      await Prefer.init();
+      final memory = FeedMemory(3103)
+        ..hide(_artwork(55)..title = 'Winter')
+        ..hidden.add(73);
+      await tester.pumpWidget(
+        _navigationApp(
+          pixez_ui.Scaffold(
+            body: pixez_ui.Builder(
+              builder: (context) => pixez_ui.TextButton(
+                onPressed: () => pixez_ui.showModalBottomSheet<bool>(
+                  context: context,
+                  isScrollControlled: true,
+                  builder: (_) =>
+                      FeedPreferences(memory: memory, resolve: tagKey),
+                ),
+                child: const pixez_ui.Text('open'),
+              ),
+            ),
+          ),
+        ),
+      );
+      for (final cancel in [true, false]) {
+        await tester.tap(find.text('open'));
+        await tester.pumpAndSettle();
+        await tester.ensureVisible(find.text('已隐藏的作品'));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('已隐藏的作品'));
+        await tester.pumpAndSettle();
+        await tester.enterText(find.byType(pixez_ui.TextField), 'win');
+        await tester.pumpAndSettle();
+        expect(find.text('ID 73'), findsNothing);
+        await tester.tap(find.text('Winter'));
+        await tester.pumpAndSettle();
+        await tester.enterText(find.byType(pixez_ui.TextField), '73');
+        await tester.pumpAndSettle();
+        expect(find.text('ID 73'), findsOneWidget);
+        await tester.tap(find.text('选好（1）'));
+        await tester.pumpAndSettle();
+        expect(memory.hidden, {55, 73});
+        await tester.tap(find.text(cancel ? '取消' : '应用并刷新'));
+        await tester.pumpAndSettle();
+        expect(memory.hidden, cancel ? {55, 73} : {73});
+      }
+    },
+  );
+
+  test('author exact and prefix matches lead and @ favors handles', () async {
+    final store = BookmarkLibraryStore(3104);
+    Illusts author(int id, String name, String account) => _artwork(310400 + id)
+      ..user.id = id
+      ..user.name = name
+      ..user.account = account;
+    await store.savePage(
+      visibility: BookmarkVisibility.public,
+      requestedUrl: null,
+      nextUrl: null,
+      artworks: [
+        author(1, 'a_mizu', 'aaa'),
+        author(2, 'MiZu', 'bbb'),
+        author(3, 'Z', 'mizu'),
+        author(4, 'MizuArt', 'ccc'),
+        author(5, 'B', 'mizu_art'),
+      ],
+    );
+    expect((await store.searchAuthors('mizu')).map((a) => a.id), [
+      2,
+      3,
+      4,
+      5,
+      1,
+    ]);
+    expect((await store.searchAuthors('@MIZU')).map((a) => a.id), [
+      3,
+      2,
+      5,
+      4,
+      1,
+    ]);
+  });
+
   testWidgets('feed settings persist per account and support cancellation', (
     tester,
   ) async {

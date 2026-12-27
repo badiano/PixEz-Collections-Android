@@ -562,7 +562,7 @@ class BookmarkLibraryStore {
         if (folderId != null && folderId != unfiledFolder) folderId,
       ],
     );
-    return [
+    final authors = <BookmarkAuthor>[
       for (final row in rows)
         (
           id: row['author_id'] as int,
@@ -570,6 +570,27 @@ class BookmarkLibraryStore {
           account: row['author_account'] as String,
         ),
     ];
+    if (authorId != null || authors.length < 2) return authors;
+    final handle = query.startsWith('@');
+    final term = query.replaceFirst(RegExp(r'^@'), '').trim().toLowerCase();
+    int relevance(BookmarkAuthor author) {
+      final name = author.name.toLowerCase();
+      final account = author.account.toLowerCase();
+      final first = handle ? account : name;
+      final second = handle ? name : account;
+      if (first == term) return 0;
+      if (second == term) return 1;
+      if (first.startsWith(term)) return 2;
+      if (second.startsWith(term)) return 3;
+      return 4;
+    }
+
+    // Keep the database's name and ID order within each match tier.
+    final tiers = List.generate(5, (_) => <BookmarkAuthor>[]);
+    for (final author in authors) {
+      tiers[relevance(author)].add(author);
+    }
+    return tiers.expand((tier) => tier).toList();
   }
 
   Future<List<String>> suggestTags(

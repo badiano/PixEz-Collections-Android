@@ -32,6 +32,16 @@ class FeedMemory {
       seen[int.parse(entry.key)] = entry.value as int;
     }
     hidden.addAll((data['hidden'] as List? ?? []).cast<int>());
+    for (final labels in [
+      (hiddenTitles, 'hiddenTitles'),
+      (authorNames, 'authorNames'),
+    ]) {
+      final values = data[labels.$2] as Map?;
+      values?.forEach((key, value) {
+        final id = int.tryParse(key.toString());
+        if (id != null && value is String) labels.$1[id] = value;
+      });
+    }
     less.addAll((data['less'] as List? ?? []).cast<int>());
     liked.addAll((data['liked'] as List? ?? []).cast<String>());
     mutedTags.addAll((data['mutedTags'] as List? ?? []).cast<String>());
@@ -47,6 +57,29 @@ class FeedMemory {
   final seen = <int, int>{};
   final hidden = <int>{};
   final less = <int>{};
+  final hiddenTitles = <int, String>{};
+  final authorNames = <int, String>{};
+
+  void hide(Illusts work) {
+    hidden.add(work.id);
+    hiddenTitles[work.id] = work.title;
+  }
+
+  void reduce(Illusts work) {
+    less.add(work.user.id);
+    authorNames[work.user.id] = work.user.name;
+  }
+
+  void restoreWork(int id) {
+    if (hidden.remove(id)) seen.remove(id);
+    hiddenTitles.remove(id);
+  }
+
+  void restoreAuthor(int id) {
+    less.remove(id);
+    authorNames.remove(id);
+  }
+
   FeedStyle style = FeedStyle.balanced;
   bool fresh = false;
   bool useRecent = true;
@@ -78,6 +111,14 @@ class FeedMemory {
         for (final pair in seen.entries) pair.key.toString(): pair.value,
       },
       'hidden': hidden.toList(),
+      'hiddenTitles': {
+        for (final id in hidden)
+          if (hiddenTitles.containsKey(id)) id.toString(): hiddenTitles[id],
+      },
+      'authorNames': {
+        for (final id in less)
+          if (authorNames.containsKey(id)) id.toString(): authorNames[id],
+      },
       'less': less.toList(),
       'liked': liked.toList(),
       'mutedTags': mutedTags.toList(),
@@ -89,6 +130,8 @@ class FeedMemory {
   Future<void> reset() {
     seen.clear();
     hidden.clear();
+    hiddenTitles.clear();
+    authorNames.clear();
     less.clear();
     liked.clear();
     mutedTags.clear();
