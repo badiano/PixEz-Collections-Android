@@ -155,9 +155,9 @@ v15 将智能收藏夹的标签别名用于作品、小说的标签搜索、收�
 
 本版本基于 [Notsfsssf/pixez-flutter](https://github.com/Notsfsssf/pixez-flutter/tree/f11be4ddf03775175006e4b3ebd70c446961f4e6)，遵循原项目许可证。下方为上游说明，下载收藏版请使用本页顶部链接。
 
-1. 准备 Flutter、Android SDK、Rust 和 Android ARM64 编译目标。在本机 Gradle 用户配置里设置 `pixezLibraryBuild=true`。
-2. 执行 `flutter pub get --no-example --enforce-lockfile`，再分别在 `plugins/rhttp/rhttp` 和项目根目录运行 `dart run build_runner build`。
-3. 运行 `flutter test test/collection_update_test.dart test/collection_migration_test.dart test/bookmark_library_store_test.dart`。使用原安装包对应的本机签名环境执行 `flutter build apk --release --target-platform android-arm64 --split-per-abi --dart-define=COLLECTIONS_VERSION=34`。收藏版沿用最初测试安装时的本机 debug 签名，换密钥后无法覆盖安装。
+1. 使用 `mise.toml` 指定的 Flutter 3.50.4（Dart 3.14.4），准备 Android SDK 37、NDK 28.2.13676358、Android CMake 3.22.1。按 `plugins/rhttp/rhttp/rust/rust-toolchain.toml` 安装 Rust（`rustup toolchain install 1.98.1 --profile minimal --target aarch64-linux-android`）。Windows 下运行完整测试还需要 Visual Studio 的 C++ 生成工具和 Windows SDK。仅构建 Android ARM64 时可在 PowerShell 设置 `$env:RUSTUP_TOOLCHAIN = "1.98.1"`，避免自动安装其他平台的 Rust 目标。收藏版需要在本机 Gradle 用户配置里设置 `pixezLibraryBuild=true`，也可仅在当前会话执行 `$env:GRADLE_OPTS += " -Dorg.gradle.project.pixezLibraryBuild=true"`。
+2. 锁文件使用 `https://pub.flutter-io.cn`，请确认 `PUB_HOSTED_URL` 与之匹配。如果 Windows 未开启开发者模式且只构建 Android，可先在当前 PowerShell 会话中执行 `$env:FLUTTER_WINDOWS = $env:FLUTTER_LINUX = "false"`，避免创建桌面插件符号链接。在根目录执行 `flutter pub get --no-example --enforce-lockfile`。进入 `plugins/rhttp/rhttp` 执行 `flutter pub get --no-example` 和 `dart run build_runner build`，再回到根目录运行 `dart run build_runner build`。
+3. 运行 `flutter test --no-pub`，再执行 `flutter build apk --release --no-pub --target-platform android-arm64 --split-per-abi --dart-define=COLLECTIONS_VERSION=34`。收藏版沿用首次安装时的签名。换机后，Gradle 自动生成的调试密钥无法覆盖旧版。请在仓库外保管原签名材料，对 APK 副本重新签名，用 `apksigner verify --print-certs` 对照已发布版本核验证书，并确认包名为 `com.perol.pixez.library.debug`。不要卸载旧版来解决签名冲突。
 4. 后续发布同步递增 Gradle 中的收藏版版本号、版本名和上述版本参数。核对应用 ID、版本号和签名证书后再上传到 GitHub Releases。使用 `v13` 这样的整数标签，先执行 `dart tool/create_collection_manifest.dart 34 PixEz-Collections-v34-arm64.apk notes.md`（第三个参数为发布说明文件），同时上传 APK 和生成的 `collections.json` 并设为最新正式版。发布后用 `dart tool/verify_collection_release.dart 34` 从公开地址下载，验证版本与 SHA-256。请勿上传密钥或包含本机登录信息的文件。
 
 ---

@@ -16,7 +16,8 @@ publish_to: none
 version: 1.9.89+514
 
 environment:
-  sdk: ">=3.11.5"
+  sdk: ^3.14.0
+  flutter: ">=3.50.0"
 
 dependencies:
   flutter:
@@ -49,7 +50,7 @@ dependencies:
   waterfall_flow: ^3.1.1
   animations: ^2.1.0
   font_awesome_flutter: ^11.0.0
-  json_annotation: ^4.9.0
+  json_annotation: ^4.12.0
   badges: ^3.1.2
   image_picker: ^1.2.3
   intl: any
@@ -65,7 +66,7 @@ dependencies:
   # Desktop Support
   flutter_acrylic: ^1.1.4
   window_manager: ^0.5.1
-  tray_manager: ^0.8.0
+  tray_manager: ^0.9.2
   rhttp:
     path: ./plugins/rhttp/rhttp
   dio_compatibility_layer: ^0.1.1
@@ -90,12 +91,10 @@ dev_dependencies:
   mobx_codegen: ^2.6.1
   json_serializable: ^6.8.0
   msix: ^3.16.9
-  analyzer: ^8.4.0
   build_runner: ^2.12.0
   riverpod_generator: ^4.0.0+1
-  custom_lint: ^0.8.1
-  riverpod_lint: ^3.1.0
-  freezed: 3.2.3
+  riverpod_lint: ^3.2.0
+  freezed: ^4.0.1
 
 # For information on the generic Dart part of this file, see the
 # following page: https://dart.dev/tools/pub/pubspec
