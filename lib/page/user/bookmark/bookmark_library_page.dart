@@ -1,9 +1,11 @@
 import 'package:pixez/component/scroll_speed.dart';
+
 import 'dart:async';
 import 'dart:convert';
 import 'dart:math';
 import 'dart:typed_data';
 import 'dart:ui' as ui;
+
 import 'package:image_picker/image_picker.dart' as picker;
 
 import 'package:easy_refresh/easy_refresh.dart';
@@ -31,6 +33,7 @@ import 'bookmark_indexer.dart';
 import 'bookmark_library_store.dart';
 
 part 'folder_tools.dart';
+part 'backup_dialog.dart';
 
 enum _LibraryAction {
   duplicates,
@@ -408,9 +411,8 @@ class _BookmarkLibraryPageState extends State<BookmarkLibraryPage> {
       if (mounted && mode == _searchMode) await _loadSearchHistory();
     } catch (_) {
       if (mounted && mode == _searchMode) {
-        ScaffoldMessenger.of(
-          context,
-        ).showSnackBar(const SnackBar(content: Text('保存搜索历史失败。')));
+        ScaffoldMessenger.of(context)
+            .showSnackBar(const SnackBar(content: Text('保存搜索历史失败。')));
       }
     }
   }
@@ -675,9 +677,8 @@ class _BookmarkLibraryPageState extends State<BookmarkLibraryPage> {
       if (!mounted) return;
       await _useFolder(null);
       if (mounted)
-        ScaffoldMessenger.of(
-          context,
-        ).showSnackBar(const SnackBar(content: Text('已恢复收藏夹，先前状态可在历史中找回')));
+        ScaffoldMessenger.of(context)
+            .showSnackBar(const SnackBar(content: Text('已恢复收藏夹，先前状态可在历史中找回')));
     } catch (_) {
       if (mounted) setState(() => _message = '无法读取或恢复历史，请重新打开收藏夹历史。');
     }
@@ -703,7 +704,7 @@ class _BookmarkLibraryPageState extends State<BookmarkLibraryPage> {
               ListTile(
                 title: const Text('自动备份'),
                 subtitle: Text(
-                  '本机保留最近 7 份不同的收藏夹、词典和索引快照。卸载会清除，请另行导出备份。' +
+                  '本机保留最近 7 份不同的快照，包含收藏夹、封面、词典和索引。卸载会清除，请另行导出备份。' +
                       (failed ? '\n最新快照保存失败。' : ''),
                 ),
               ),
@@ -715,9 +716,10 @@ class _BookmarkLibraryPageState extends State<BookmarkLibraryPage> {
                   itemBuilder: (_, i) => ListTile(
                     leading: const Icon(Icons.restore),
                     title: Text(
-                      DateTime.fromMicrosecondsSinceEpoch(
-                        times[i],
-                      ).toString().split('.').first,
+                      DateTime.fromMicrosecondsSinceEpoch(times[i])
+                          .toString()
+                          .split('.')
+                          .first,
                     ),
                     subtitle: const Text('查看与合并'),
                     trailing: IconButton(
@@ -742,7 +744,12 @@ class _BookmarkLibraryPageState extends State<BookmarkLibraryPage> {
     }
   }
 
+  bool _backupBusy = false;
+
   Future<void> _backup(bool restore, {int? snapshot}) async {
+    if (_backupBusy) return;
+    _backupBusy = true;
+    var message = '已导出备份';
     try {
       if (restore) {
         final String contents;
@@ -753,21 +760,53 @@ class _BookmarkLibraryPageState extends State<BookmarkLibraryPage> {
           if (bytes == null) return;
           contents = utf8.decode(bytes);
         }
-        final summary = _library.previewBackup(contents);
-        if (!await _confirmChange(
-          '合并备份？',
-          '普通夹 ${summary.manual} 个 · 智能夹 ${summary.smart} 个\n公开索引 ${summary.public} 件 · 私密索引 ${summary.private} 件\n\n同一收藏夹会合并作品，保留本机名称和规则。已有索引不覆盖。词典只导入不冲突的别名组。收藏夹历史不回退索引和词典。',
-          '合并备份',
-        ))
-          return;
-        await _library.importBackup(contents);
+        final review = await _library.reviewBackup(contents);
+        if (!mounted) return;
+        final selected = await showDialog<Set<String>>(
+          context: context,
+          builder: (_) => BackupDialog(review),
+        );
+        if (selected == null || !mounted) return;
+        final result = await _library.applyBackup(
+          review,
+          replaceCovers: selected,
+        );
+        message = result.hasAdditions || selected.isNotEmpty
+            ? '已合并备份，补入或替换 ${result.addedCovers + selected.length} 个封面'
+            : '没有需要合并的新内容';
         if (!mounted) return;
         await _loadOrder();
       } else {
-        final contents = snapshot == null
+        var contents = snapshot == null
             ? await _library.exportBackup()
             : await _library.readSnapshot(snapshot);
         if (!mounted) return;
+        if (contents.contains('"thumbnail":')) {
+          final include = await showDialog<bool>(
+            context: context,
+            builder: (ctx) => AlertDialog(
+              title: const Text('导出相册封面？'),
+              content: const Text('备份可包含 256 × 256 的封面缩略图，不含相册原图。文件未加密，请妥善保管。'),
+              actions: [
+                TextButton(
+                  onPressed: () => Navigator.pop(ctx),
+                  child: const Text('取消'),
+                ),
+                TextButton(
+                  onPressed: () => Navigator.pop(ctx, false),
+                  child: const Text('不含相册封面'),
+                ),
+                FilledButton(
+                  onPressed: () => Navigator.pop(ctx, true),
+                  child: const Text('包含封面'),
+                ),
+              ],
+            ),
+          );
+          if (include == null || !mounted) return;
+          if (!include) contents = await omitBackupPictures(contents);
+          if (!mounted) return;
+        }
         final time = snapshot == null
             ? DateTime.now().millisecondsSinceEpoch
             : snapshot ~/ 1000;
@@ -787,16 +826,29 @@ class _BookmarkLibraryPageState extends State<BookmarkLibraryPage> {
           ..hideCurrentSnackBar()
           ..showSnackBar(
             SnackBar(
-              content: Text(restore ? '已合并备份' : '已导出备份'),
+              content: Text(message),
               duration: const Duration(seconds: 2),
             ),
           );
       }
+    } on FormatException catch (error) {
+      if (mounted)
+        setState(
+          () => _message = switch (error.message) {
+            'account' => '备份属于其他 Pixiv 账号，请切换账号。',
+            'checksum' => '备份校验失败，请换用完整的备份。',
+            'thumbnail' => '备份中的封面损坏，已取消恢复。',
+            'changed' => '本机封面已改变，请重新预览备份。',
+            _ => '备份格式错误或版本不支持。',
+          },
+        );
     } catch (_) {
       if (mounted)
         setState(
           () => _message = restore ? '无法恢复此备份，请检查文件和 Pixiv 账号。' : '保存备份失败。',
         );
+    } finally {
+      _backupBusy = false;
     }
   }
 
@@ -952,9 +1004,9 @@ class _BookmarkLibraryPageState extends State<BookmarkLibraryPage> {
                                 prefixIcon: const Icon(Icons.search),
                                 hintText: '查找收藏夹',
                                 filled: true,
-                                fillColor: Theme.of(
-                                  ctx,
-                                ).colorScheme.surfaceContainerHighest,
+                                fillColor: Theme.of(ctx)
+                                    .colorScheme
+                                    .surfaceContainerHighest,
                                 isDense: true,
                                 border: OutlineInputBorder(
                                   borderRadius: BorderRadius.circular(24),
@@ -1048,9 +1100,9 @@ class _BookmarkLibraryPageState extends State<BookmarkLibraryPage> {
                                     Expanded(
                                       child: Text(
                                         '我的收藏夹 · ${folders.length}',
-                                        style: Theme.of(
-                                          ctx,
-                                        ).textTheme.titleSmall,
+                                        style: Theme.of(ctx)
+                                            .textTheme
+                                            .titleSmall,
                                         overflow: TextOverflow.ellipsis,
                                       ),
                                     ),
@@ -1108,9 +1160,9 @@ class _BookmarkLibraryPageState extends State<BookmarkLibraryPage> {
                                       maxLines: 1,
                                       overflow: TextOverflow.ellipsis,
                                     ),
-                                    selectedTileColor: Theme.of(
-                                      ctx,
-                                    ).colorScheme.secondaryContainer,
+                                    selectedTileColor: Theme.of(ctx)
+                                        .colorScheme
+                                        .secondaryContainer,
                                     shape: RoundedRectangleBorder(
                                       borderRadius: BorderRadius.circular(16),
                                     ),
@@ -1133,9 +1185,9 @@ class _BookmarkLibraryPageState extends State<BookmarkLibraryPage> {
                                           child: Text(
                                             '删除收藏夹',
                                             style: TextStyle(
-                                              color: Theme.of(
-                                                ctx,
-                                              ).colorScheme.error,
+                                              color: Theme.of(ctx)
+                                                  .colorScheme
+                                                  .error,
                                             ),
                                           ),
                                         ),
@@ -1342,9 +1394,8 @@ class _BookmarkLibraryPageState extends State<BookmarkLibraryPage> {
       MaterialPageRoute(builder: (_) => _CoverPicker(_library, id, name)),
     );
     if (mounted && changed == true)
-      ScaffoldMessenger.of(
-        context,
-      ).showSnackBar(const SnackBar(content: Text('已更新收藏夹封面')));
+      ScaffoldMessenger.of(context)
+          .showSnackBar(const SnackBar(content: Text('已更新收藏夹封面')));
   }
 
   Future<void> _duplicates() async {
@@ -1352,9 +1403,8 @@ class _BookmarkLibraryPageState extends State<BookmarkLibraryPage> {
       final works = await _library.repeatedWorks();
       if (!mounted) return;
       if (works.isEmpty) {
-        ScaffoldMessenger.of(
-          context,
-        ).showSnackBar(const SnackBar(content: Text('没有作品同时出现在多个普通收藏夹中')));
+        ScaffoldMessenger.of(context)
+            .showSnackBar(const SnackBar(content: Text('没有作品同时出现在多个普通收藏夹中')));
         return;
       }
       ScaffoldMessenger.of(context).hideCurrentSnackBar();
@@ -2788,9 +2838,9 @@ class _SmartEditorState extends State<_SmartEditor> {
     timer?.cancel();
     final text = input.text;
     setState(
-      () => suggestions = aliasSuggestions(
-        text.split(RegExp(r'\s+')).last,
-      ).toList(),
+      () =>
+          suggestions = aliasSuggestions(text.split(RegExp(r'\s+')).last)
+              .toList(),
     );
     if (TagQuery.parse(text).groups.isNotEmpty ||
         text.isEmpty ||

@@ -110,7 +110,7 @@ class _CoverPickerState extends State<_CoverPicker> {
                     child: Image.memory(bytes, width: 180, height: 180),
                   ),
                   const SizedBox(height: 12),
-                  const Text('只在本机保存方形缩略图，不写入导出的备份。更换后，旧图可能仍保留在最近 10 次收藏夹历史中。'),
+                  const Text('保存 256 × 256 方形缩略图，不保存相册原图。自动快照会包含缩略图，手动导出时可排除。更换后旧图可能仍在历史和快照中。'),
                 ],
               ),
             ),
@@ -167,7 +167,7 @@ class _CoverPickerState extends State<_CoverPicker> {
                   current == null
                       ? '暂无封面'
                       : current < 0
-                      ? '本机相册封面'
+                      ? '相册封面'
                       : '当前封面 · ID $current',
                 ),
               );

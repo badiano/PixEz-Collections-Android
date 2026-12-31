@@ -4,12 +4,16 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:math';
 
-import 'package:flutter/foundation.dart' show compute;
+import 'package:crypto/crypto.dart' show sha256;
+import 'package:flutter/foundation.dart' show compute, listEquals;
+import 'package:image/image.dart' as img;
 import 'package:path/path.dart' as path;
 import 'package:pixez/models/illust.dart';
 import 'package:pixez/page/search/tag_query.dart';
 import 'package:pixez/page/search/search_order.dart';
 import 'package:sqflite/sqflite.dart';
+
+part 'library_backup.dart';
 
 enum BookmarkVisibility { public, private }
 
@@ -41,9 +45,8 @@ Map<String, Object?> _searchColumns(Illusts artwork) {
     ],
   ].join('\n');
   return {
-    'published_ms': DateTime.tryParse(
-      artwork.createDate,
-    )?.millisecondsSinceEpoch,
+    'published_ms': DateTime.tryParse(artwork.createDate)
+        ?.millisecondsSinceEpoch,
     'likes': artwork.totalBookmarks,
     'pages': artwork.pageCount,
     'search_text': '${artwork.title}\n$labels'.toLowerCase(),
@@ -830,8 +833,7 @@ class BookmarkLibraryStore {
         batch.update(
           'bookmark_index',
           columns[index],
-          where:
-              'account_id = ? AND rowid = ? AND (author_id IS NULL OR tag_pairs IS NULL OR pages IS NULL) AND artwork_id = ?',
+          where: 'account_id = ? AND rowid = ? AND (author_id IS NULL OR tag_pairs IS NULL OR pages IS NULL) AND artwork_id = ?',
           whereArgs: [accountId, row['rowid'], row['artwork_id']],
         );
       }
@@ -1349,10 +1351,11 @@ class BookmarkLibraryStore {
         ) !=
         1)
       throw StateError('Unknown folder');
+    scheduleBackup();
   }
 
   Future<void> setPicture(String folder, Uint8List bytes) async {
-    if (bytes.isEmpty || bytes.length > 512 * 1024)
+    if (bytes.isEmpty || bytes.length > _maxPictureBytes)
       throw ArgumentError('Invalid thumbnail');
     await _edit('自定义封面', (txn) async {
       final picture = await txn.insert('folder_picture', {
@@ -1581,7 +1584,7 @@ class BookmarkLibraryStore {
   Future<String> readSnapshot(int time) async {
     final file = File(path.join((await _backupDir()).path, '$time.json'));
     final contents = await file.readAsString();
-    previewBackup(contents);
+    await compute(_readBackup, (accountId, contents));
     return contents;
   }
 
@@ -1600,17 +1603,21 @@ class BookmarkLibraryStore {
   }
 
   Future<void> _saveSnapshot() async {
-    final contents = await exportBackup();
-    final info = previewBackup(contents);
-    if (info.manual + info.smart + info.public + info.private == 0 &&
-        (await customAliases()).isEmpty)
+    final data = await _backupData(true);
+    if ((data['folders'] as List).isEmpty &&
+        (data['aliases'] as List).isEmpty &&
+        BookmarkVisibility.values.every(
+          (v) => (data['index'][v.name] as List).isEmpty,
+        ))
       return;
+    final contents = await compute(_encodeBackup, data);
     final dir = await _backupDir();
     await dir.create(recursive: true);
     final times = await snapshots();
     if (times.isNotEmpty) {
       try {
-        if (await readSnapshot(times.first) == contents) return;
+        final latest = File(path.join(dir.path, '${times.first}.json'));
+        if (await latest.readAsString() == contents) return;
       } on FormatException {
         /* keep the last good file */
       }
@@ -1630,23 +1637,14 @@ class BookmarkLibraryStore {
     }
   }
 
-  Future<String> exportBackup() async {
+  Future<String> exportBackup({bool includePictures = true}) async {
+    return compute(_encodeBackup, await _backupData(includePictures));
+  }
+
+  Future<Map<String, dynamic>> _backupData(bool includePictures) async {
     final db = await _database;
     return db.transaction((txn) async {
-      final folders = await txn.query(
-        'bookmark_folder',
-        columns: [
-          'folder_id',
-          'name',
-          'rule',
-          'position',
-          'cover_id',
-          'sort_name',
-        ],
-        where: 'account_id = ?',
-        whereArgs: [accountId],
-        orderBy: 'position, folder_id',
-      );
+      final folders = await _backupFolders(txn, includePictures);
       final memberships = await txn.query(
         'bookmark_folder_item',
         columns: ['folder_id', 'artwork_id'],
@@ -1673,15 +1671,17 @@ class BookmarkLibraryStore {
             .putIfAbsent(entry['folder_id'] as String, () => [])
             .add(entry['artwork_id'] as int);
       }
-      return jsonEncode({
-        'version': 1,
+      return <String, dynamic>{
+        'version': 2,
         'aliases': await customAliases(txn),
         'accountId': accountId,
         'folders': [
           for (final folder in folders)
-            {
+            <String, dynamic>{
               'id': folder['folder_id'],
               'name': folder['name'],
+              if (includePictures && (folder['cover_id'] as int? ?? 0) < 0)
+                'thumbnail': folder['picture'] as Uint8List,
               if ((folder['cover_id'] as int? ?? 0) > 0)
                 'cover': folder['cover_id'],
               'sort': folder['sort_name'],
@@ -1702,19 +1702,27 @@ class BookmarkLibraryStore {
                 cursor['visibility'] == 'private')
               cursor['visibility'] as String: cursor['next_url'],
         },
-      });
+      };
     });
   }
 
   Map<String, dynamic> _parseBackup(String contents) {
     final backup = jsonDecode(contents);
     if (backup is! Map<String, dynamic> ||
-        backup['version'] != 1 ||
-        backup['accountId'] != accountId ||
+        (backup['version'] != 1 && backup['version'] != 2) ||
         backup['folders'] is! List ||
         backup['index'] is! Map ||
         backup['cursors'] is! Map) {
-      throw const FormatException('Unsupported backup or wrong Pixiv account.');
+      throw const FormatException('Unsupported backup.');
+    }
+    if (backup['accountId'] != accountId)
+      throw const FormatException('account');
+    if (backup['version'] == 2) {
+      final expected = backup.remove('sha256');
+      if (expected != _backupDigest(backup))
+        throw const FormatException('checksum');
+    } else if (backup.containsKey('sha256')) {
+      throw const FormatException('checksum');
     }
     final ids = <String>{};
     for (final folder in backup['folders'] as List) {
@@ -1726,6 +1734,12 @@ class BookmarkLibraryStore {
         throw const FormatException('Invalid folder in backup.');
       }
       final id = folder['id'] as String;
+      if (folder.containsKey('thumbnail')) {
+        if (backup['version'] != 2 || folder['cover'] != null) {
+          throw const FormatException('thumbnail');
+        }
+        folder['thumbnail'] = _decodeThumbnail(folder['thumbnail']);
+      }
       if (id == unfiledFolder ||
           (folder['cover'] != null &&
               (folder['cover'] is! int || folder['cover'] <= 0)) ||
@@ -1738,7 +1752,12 @@ class BookmarkLibraryStore {
         throw const FormatException('Invalid smart folder');
 
       if (!ids.add(id)) throw const FormatException('Duplicate folder');
-      _backupIds(folder['artworkIds']);
+      final works = _backupIds(folder['artworkIds']);
+      if (rule == null &&
+          folder['cover'] != null &&
+          !works.contains(folder['cover'])) {
+        throw const FormatException('Invalid artwork cover');
+      }
     }
     for (final visibility in BookmarkVisibility.values) {
       _backupIds(backup['index'][visibility.name]);
@@ -1764,82 +1783,106 @@ class BookmarkLibraryStore {
     );
   }
 
-  /// Merge folders by ID. Keep the local index if one already exists.
   Future<void> importBackup(String contents) async {
-    final backup = _parseBackup(contents);
+    await applyBackup(await reviewBackup(contents));
+  }
+
+  Future<BackupReview> applyBackup(
+    BackupReview review, {
+    Set<String> replaceCovers = const {},
+  }) async {
+    final backup = review._data;
+    if (backup['accountId'] != accountId)
+      throw const FormatException('account');
+    if (!review.hasAdditions && replaceCovers.isEmpty) return review;
+    late BackupReview plan;
     await _edit('合并备份', (txn) async {
-      if (backup.containsKey('aliases')) {
-        final groups = await customAliases(txn);
-        final used = groups.expand((g) => g).map(tagKey).toSet();
-        for (final group in validateAliases(backup['aliases'])) {
-          if (!group.map(tagKey).any(used.contains)) {
-            groups.add(group);
-            used.addAll(group.map(tagKey));
-          }
+      plan = await _review(txn, backup);
+      // A cover selected in the dialog must still be the one we showed.
+      for (final id in replaceCovers) {
+        final before = review.conflicts.where((c) => c.id == id).firstOrNull;
+        if (before == null ||
+            !plan.conflicts.any(
+              (c) => c.id == id && c.localId == before.localId,
+            )) {
+          throw const FormatException('changed');
         }
+      }
+      if (plan.addedAliases > 0) {
+        final groups = await customAliases(txn)
+          ..addAll(plan._newAliases);
         await txn.insert('custom_aliases', {
           'account_id': accountId,
           'groups_json': jsonEncode(groups),
         }, conflictAlgorithm: ConflictAlgorithm.replace);
       }
       final batch = txn.batch();
-      for (final folder in backup['folders'] as List) {
+      for (final folder in plan._folders) {
         final id = folder['id'] as String;
-        final rule = folder['rule'];
-        batch.rawInsert(
-          '''
-          INSERT OR IGNORE INTO bookmark_folder
-            (account_id, folder_id, name, rule,cover_id,sort_name, position)
-          SELECT ?, ?, ?, ?, ?, ?, COALESCE(MAX(position) + 1, 0)
-          FROM bookmark_folder WHERE account_id = ?
-        ''',
-          [
-            accountId,
-            id,
-            folder['name'],
-            rule,
-            folder['cover'],
-            folder['sort'] ?? 'original',
-            accountId,
-          ],
-        );
-        for (final artworkId in _backupIds(folder['artworkIds'])) {
+        if (plan.newIds.contains(id)) {
+          batch.rawInsert(
+            '''
+            INSERT INTO bookmark_folder(account_id,folder_id,name,rule,sort_name,position)
+            SELECT ?,?,?,?,?,COALESCE(MAX(position)+1,0)
+            FROM bookmark_folder WHERE account_id=?''',
+            [
+              accountId,
+              id,
+              folder['name'],
+              folder['rule'],
+              folder['sort'] ?? 'original',
+              accountId,
+            ],
+          );
+        }
+        for (final artworkId in plan._items[id] ?? const <int>{}) {
           batch.insert('bookmark_folder_item', {
             'account_id': accountId,
             'folder_id': id,
             'artwork_id': artworkId,
-          }, conflictAlgorithm: ConflictAlgorithm.ignore);
+          });
+        }
+        if (plan._missingCovers.contains(id) || replaceCovers.contains(id)) {
+          final bytes = folder['thumbnail'] as Uint8List?;
+          final cover = bytes == null
+              ? folder['cover'] as int
+              : -(await txn.insert('folder_picture', {
+                  'account_id': accountId,
+                  'picture': bytes,
+                }));
+          batch.update(
+            'bookmark_folder',
+            {'cover_id': cover},
+            where: 'account_id=? AND folder_id=?',
+            whereArgs: [accountId, id],
+          );
         }
       }
       final cursors = backup['cursors'] as Map;
-      for (final visibility in BookmarkVisibility.values) {
-        final ids = _backupIds((backup['index'] as Map)[visibility.name]);
-        if (!cursors.containsKey(visibility.name) ||
-            await _cursorRow(txn, visibility) != null)
-          continue;
-        final nextUrl = cursors[visibility.name];
-        if (nextUrl != null && !_validBackupCursor(nextUrl, visibility)) {
-          throw const FormatException('Invalid bookmark cursor in backup.');
-        }
-        var position = 0;
+      for (final scope in plan.restoreIndex) {
+        final ids = _backupIds(backup['index'][scope]);
+        var position = cursors.containsKey(scope) ? 0 : -ids.length;
         for (final id in ids) {
           batch.insert('bookmark_index', {
             'account_id': accountId,
-            'visibility': visibility.name,
+            'visibility': scope,
             'artwork_id': id,
             'position': position++,
           });
         }
-        batch.insert('bookmark_cursor', {
-          'account_id': accountId,
-          'visibility': visibility.name,
-          'next_url': nextUrl,
-          'position': position,
-        });
+        if (cursors.containsKey(scope)) {
+          batch.insert('bookmark_cursor', {
+            'account_id': accountId,
+            'visibility': scope,
+            'next_url': cursors[scope],
+            'position': position,
+          });
+        }
       }
       await batch.commit(noResult: true);
     });
     _changed();
+    return plan;
   }
 
   Set<int> _backupIds(Object? input) {

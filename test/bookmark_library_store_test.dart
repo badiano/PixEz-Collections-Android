@@ -1,7 +1,11 @@
 import 'dart:ui' as ui;
+
 import 'package:pixez/page/search/artwork_filters.dart';
 import 'package:pixez/page/picture/reading_session.dart';
+
 import 'dart:convert';
+
+import 'package:crypto/crypto.dart' show sha256;
 import 'package:pixez/page/search/alias_page.dart';
 import 'package:pixez/component/scroll_speed.dart';
 import 'package:easy_refresh/easy_refresh.dart';
@@ -32,6 +36,10 @@ import 'package:pixez/page/user/works/works_page.dart';
 import 'package:pixez/src/generated/i18n/app_localizations.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 import 'package:waterfall_flow/waterfall_flow.dart';
+
+// Older backups had neither an integrity field nor gallery thumbnails.
+String _legacyCopy(Map data, int account) =>
+    jsonEncode({...data, 'accountId': account, 'version': 1}..remove('sha256'));
 
 void main() {
   late String temporaryPath;
@@ -1140,12 +1148,12 @@ void main() {
       final backup = jsonDecode(await store.exportBackup());
       final target = BookmarkLibraryStore(2022);
       expect(await target.customAliases(), isEmpty);
-      await target.importBackup(jsonEncode({...backup, 'accountId': 2022}));
+      await target.importBackup(_legacyCopy(backup, 2022));
       expect(await target.customAliases(), await store.customAliases());
       await target.saveAliases([
         ['Other', 'SB'],
       ]);
-      await target.importBackup(jsonEncode({...backup, 'accountId': 2022}));
+      await target.importBackup(_legacyCopy(backup, 2022));
       expect((await target.customAliases()).single.first, 'Other');
       await expectLater(
         store.saveAliases([
@@ -1281,7 +1289,7 @@ void main() {
       final smart = await store.createFolder('B', rule: rule);
       final backup = jsonDecode(await store.exportBackup());
       final other = BookmarkLibraryStore(22803);
-      await other.importBackup(jsonEncode({...backup, 'accountId': 22803}));
+      await other.importBackup(_legacyCopy(backup, 22803));
       expect((await other.smartRules())[smart], rule.display);
     },
   );
@@ -2216,7 +2224,7 @@ void main() {
     final backup =
         jsonDecode(await store.exportBackup()) as Map<String, dynamic>;
     final restored = BookmarkLibraryStore(128);
-    await restored.importBackup(jsonEncode({...backup, 'accountId': 128}));
+    await restored.importBackup(_legacyCopy(backup, 128));
     expect((await restored.folders()).map((folder) => folder.name), [
       '丙',
       '甲',
@@ -2568,8 +2576,61 @@ void main() {
       expect(await db.folderArtworkIds(b), ids);
     },
   );
+  testWidgets('replacement is opt-in for each conflicting cover', (tester) async {
+    final review = await tester.runAsync(() async {
+      final db = BookmarkLibraryStore(3504);
+      final folder = await db.createFolder('封面选择');
+      await db.addToFolder(folder, [31, 32]);
+      await db.setCover(folder, 31);
+      final file = await db.exportBackup();
+      await db.setCover(folder, 32);
+      return db.reviewBackup(file);
+    });
+    await tester.pumpWidget(pixez_ui.MaterialApp(home: BackupDialog(review!)));
+    final check = find.byType(pixez_ui.CheckboxListTile);
+    await tester.ensureVisible(check);
+    expect(tester.widget<pixez_ui.CheckboxListTile>(check).value, isFalse);
+    expect(find.text('作品 31'), findsOneWidget);
+    expect(find.text('作品 32'), findsOneWidget);
+    await tester.tap(check);
+    await tester.pumpAndSettle();
+    expect(find.text('合并并替换 1 个封面'), findsOneWidget);
+  });
+
+  test('corruption and foreign accounts are rejected before any writes', () async {
+    final db = BookmarkLibraryStore(3501);
+    await db.createFolder('before');
+    final original = await db.exportBackup();
+    final history = await db.history();
+    await expectLater(db.importBackup(original.replaceFirst('before', 'after')),
+        throwsFormatException);
+    await expectLater(BookmarkLibraryStore(3502).importBackup(original),
+        throwsFormatException);
+    final data = jsonDecode(original) as Map<String, dynamic>;
+    data.remove('sha256');
+    data['folders'][0]['thumbnail'] = base64Encode([1, 2, 3]);
+    data['sha256'] = sha256.convert(utf8.encode(jsonEncode(data))).toString();
+    await expectLater(db.importBackup(jsonEncode(data)), throwsFormatException);
+    expect(await db.exportBackup(), original);
+    expect(await db.history(), history);
+  });
+
+  test('merge keeps a partial index even without a cursor', () async {
+    final db = BookmarkLibraryStore(3503);
+    await db.prependArtworks(BookmarkVisibility.public, [_artwork(11)]);
+    final data = jsonDecode(await db.exportBackup());
+    data['index']['public'] = [12, 11];
+    data['index']['private'] = [13];
+    final preview = await db.reviewBackup(_legacyCopy(data, 3503));
+    expect(preview.restoreIndex, {'private'});
+    await db.applyBackup(preview);
+    final result = jsonDecode(await db.exportBackup());
+    expect(result['index']['public'], [11]);
+    expect(result['index']['private'], [13]);
+  });
+
   testWidgets(
-    'gallery thumbnail stays local and is restorable until history expires',
+    'gallery thumbnail survives portable export, snapshots, merge and undo',
     (tester) async {
       await tester.runAsync(() async {
         final db = BookmarkLibraryStore(3404);
@@ -2593,13 +2654,54 @@ void main() {
         expect(id, isNegative);
         expect(await db.picture(id), bytes);
         expect(await BookmarkLibraryStore(3405).picture(id), isNull);
-        final json = jsonDecode(await db.exportBackup());
+        final full = await db.exportBackup();
+        final json = jsonDecode(full);
         expect(json['folders'][0].containsKey('cover'), isFalse);
-        expect(jsonEncode(json), isNot(contains(base64Encode(bytes))));
-        await db.setCover(a, null);
-        expect((await db.folderCovers())[a], isNull);
+        expect(json['folders'][0]['thumbnail'], base64Encode(bytes));
+        expect(json['version'], 2);
+        final stripped = await omitBackupPictures(full);
+        expect(stripped, await db.exportBackup(includePictures: false));
+        expect(stripped, isNot(contains(base64Encode(bytes))));
+        await db.saveSnapshot();
+        final saved = await db.readSnapshot((await db.snapshots()).first);
+        expect(saved, full);
+        await db.deleteFolder(a);
+        final review = await db.reviewBackup(saved);
+        expect(review.newIds, {a});
+        expect(review.addedCovers, 1);
+        expect(review.pictures, 1);
+        expect(review.verified, isTrue);
+        await db.applyBackup(review);
+        final restored = (await db.folderCovers())[a]!;
+        expect(restored, isNot(id));
+        expect(await db.picture(restored), bytes);
+        final history = await db.history();
+        await db.importBackup(full);
+        expect((await db.folderCovers())[a], restored);
+        expect(await db.history(), history);
+        await db.addToFolder(a, [123]);
+        await db.setCover(a, 123);
+        final conflict = await db.reviewBackup(full);
+        expect(conflict.conflicts.single.localId, 123);
+        expect(conflict.conflicts.single.incomingImage, bytes);
+        await db.importBackup(full);
+        expect((await db.folderCovers())[a], 123);
+        await db.applyBackup(conflict, replaceCovers: {a});
+        final updated = (await db.folderCovers())[a]!;
+        expect(await db.picture(updated), bytes);
+        await expectLater(
+          db.applyBackup(conflict, replaceCovers: {a}),
+          throwsFormatException,
+        );
         await db.restoreFolders((await db.history()).first.id);
-        expect((await db.folderCovers())[a], id);
+        expect((await db.folderCovers())[a], 123);
+        await db.setCover(a, null);
+        await db.importBackup(full);
+        final beforeClear = (await db.folderCovers())[a]!;
+        await db.setCover(a, null);
+        expect((await db.folderCovers())[a], 123);
+        await db.restoreFolders((await db.history()).first.id);
+        expect((await db.folderCovers())[a], beforeClear);
         await db.setCover(a, null);
         for (int i = 0; i < 11; i++) await db.renameFolder(a, '本机$i');
         expect(await db.picture(id), isNull);
@@ -2628,7 +2730,7 @@ void main() {
       expect(await db.folderSort(id), FolderSort.pages);
       final data = jsonDecode(await db.exportBackup());
       final other = BookmarkLibraryStore(2103);
-      await other.importBackup(jsonEncode({...data, 'accountId': 2103}));
+      await other.importBackup(_legacyCopy(data, 2103));
       expect(await other.folderSort(id), FolderSort.pages);
       expect((await other.folderCovers())[id], 1);
       await db.removeFromFolder(id, [1]);

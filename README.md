@@ -12,10 +12,17 @@
 
 从 v13 起，应用启动和回到前台时会自动检查公开发行版，成功检查后 6 小时内不重复提醒。也可以在「更多 → 收藏版更新」随时检查，包括曾跳过的版本。点「下载更新」后可查看进度或取消。首次更新时请按系统提示允许此来源安装应用，并在安装界面确认。更新检查不会上传收藏内容、浏览记录或 Pixiv 凭据。
 
+## v35 开发版 · 备份与恢复
+
+- 换机前在「收藏整理 → 更多 → 导出备份」选择「包含封面」，把 JSON 保存到应用外。相册封面只保存 256 × 256 的方形缩略图，作品封面保存作品 ID。选择「不含相册封面」仍会保留作品封面。
+- 在新设备登录同一 Pixiv 账号，通过「更多 → 导入备份」选择文件。预览会列出新增收藏夹、作品归类、封面、词典和索引变化。确认前不会写入。也可以从「自动备份」选择本机快照。
+- 同一 ID 的收藏夹沿用本机名称、规则和排序，普通夹补入缺少的作品。自动封面可补入备份里的自定义封面。两边都有不同的自定义封面时，默认保留本机，勾选后才替换。可从「收藏夹历史」撤销收藏夹和封面更改，索引与词典不随之回退。
+- 新版 JSON 带 SHA-256 校验值，仍是明文，可能包含私密收藏 ID 和相册缩略图，请妥善保管。v35 可读旧备份，但旧文件没有相册封面和校验值。新版文件需用 v35 或支持该格式的版本导入。
+
 ## v34 收藏夹封面、批量整理与重复检查
 
 - 在收藏夹列表右侧菜单点「管理封面」，或进入夹内的「夹内排序与封面 → 设置封面」。可按标题、标签或 ID 找夹内作品，或从手机相册选择并预览方形封面。恢复自动封面后使用默认顺序的第一件作品。
-- 相册图片仅在本机保存 256 × 256 的居中方形缩略图，不随 JSON 或自动备份导出。更换后，旧图可能仍由最近 10 次收藏夹历史引用。夹内作品封面仍按作品 ID 备份。
+- v34 的相册图片仅在本机保存 256 × 256 的居中方形缩略图，不随 JSON 或自动备份导出。更换后，旧图可能仍由最近 10 次收藏夹历史引用。夹内作品封面仍按作品 ID 备份。
 - 进入「多选 → 批量选择」可全选本页、反选本页、按当前显示顺序跨页选范围、全选当前列表或清空选择。随后可加入多个普通夹，或从普通夹移动、移除。
 - 「收藏整理 → 更多 → 检查重复作品」按作品 ID 查找同时归入多个普通收藏夹的作品。可按作品 ID 或夹名搜索，勾选保留位置，或批量指定保留夹。批量操作只影响当前结果中本来就在指定夹的作品。点「待处理」核对，确认后才写入。至少保留一个普通夹，不修改智能夹规则，不取消 Pixiv 收藏。可在「更多 → 收藏夹历史」恢复整批操作。
 
@@ -67,7 +74,7 @@
 
 在「新建智能收藏夹」点「根据收藏推荐规则」，可预览按标签归并的候选。进入收藏整理 → 多选，选一件后点「找相似」，按共同标签的稀有程度在已索引的公开和私密收藏中查找，支持打乱。全程本地匹配。
 
-Android 在同步、索引结束及收藏夹或词典变更后自动保存。更多 → 自动备份可预览并合并最近 7 份不同的本机快照。文件为应用私有目录内的明文 JSON，包含收藏夹、规则、标签词典、作品 ID 和索引进度，不含图片、常用搜索或浏览历史。卸载或清除数据会删除快照，请定期导出到其他位置。合并保留现有相同 ID 的规则与非空索引。
+Android 在同步、索引结束及收藏夹或词典变更后自动保存。更多 → 自动备份可预览并合并最近 7 份不同的本机快照。文件为应用私有目录内的明文 JSON，包含收藏夹、规则、标签词典、作品 ID 和索引进度，从 v35 起还包含相册封面缩略图，不含作品原图、常用搜索或浏览历史。卸载或清除数据会删除快照，请定期导出到其他位置。合并保留现有相同 ID 的规则与非空索引。
 
 ## v25 常用条件与推荐去重
 
@@ -109,7 +116,7 @@ Android 在同步、索引结束及收藏夹或词典变更后自动保存。更
 
 收藏整理右上角「更多 → 收藏夹历史」按账号保存最近 10 次操作前的状态。新建、重命名、调整顺序、编辑规则、加入、移动、移除、删除、合并备份及恢复前都自动保存。点击某次记录并确认后，全部收藏夹回到该时间点。恢复前的状态也会保存，可再次恢复。普通夹恢复手动归类，智能夹按恢复的规则和最新索引重新计算。收藏索引和 Pixiv 账号数据不回退。
 
-在收藏夹列表中点击垃圾桶并确认，可删除本机收藏夹。导入备份前会显示普通夹、智能夹、公开及私密索引数量。导出仍使用兼容旧版的 JSON 文件，包含当前收藏夹、作品 ID、规则、自定义词典及索引进度，未加密，请妥善保管。历史只存在当前设备，清除应用数据或卸载前请先导出。
+在收藏夹列表中点击垃圾桶并确认，可删除本机收藏夹。导入备份前会显示普通夹、智能夹、公开及私密索引数量。导出使用 JSON 文件，包含当前收藏夹、作品 ID、规则、自定义词典及索引进度，未加密，请妥善保管。历史只存在当前设备，清除应用数据或卸载前请先导出。
 
 ## v17 收藏夹整理
 
@@ -157,8 +164,8 @@ v15 将智能收藏夹的标签别名用于作品、小说的标签搜索、收�
 
 1. 使用 `mise.toml` 指定的 Flutter 3.50.4（Dart 3.14.4），准备 Android SDK 37、NDK 28.2.13676358、Android CMake 3.22.1。按 `plugins/rhttp/rhttp/rust/rust-toolchain.toml` 安装 Rust（`rustup toolchain install 1.98.1 --profile minimal --target aarch64-linux-android`）。Windows 下运行完整测试还需要 Visual Studio 的 C++ 生成工具和 Windows SDK。仅构建 Android ARM64 时可在 PowerShell 设置 `$env:RUSTUP_TOOLCHAIN = "1.98.1"`，避免自动安装其他平台的 Rust 目标。收藏版需要在本机 Gradle 用户配置里设置 `pixezLibraryBuild=true`，也可仅在当前会话执行 `$env:GRADLE_OPTS += " -Dorg.gradle.project.pixezLibraryBuild=true"`。
 2. 锁文件使用 `https://pub.flutter-io.cn`，请确认 `PUB_HOSTED_URL` 与之匹配。如果 Windows 未开启开发者模式且只构建 Android，可先在当前 PowerShell 会话中执行 `$env:FLUTTER_WINDOWS = $env:FLUTTER_LINUX = "false"`，避免创建桌面插件符号链接。在根目录执行 `flutter pub get --no-example --enforce-lockfile`。进入 `plugins/rhttp/rhttp` 执行 `flutter pub get --no-example` 和 `dart run build_runner build`，再回到根目录运行 `dart run build_runner build`。
-3. 运行 `flutter test --no-pub`，再执行 `flutter build apk --release --no-pub --target-platform android-arm64 --split-per-abi --dart-define=COLLECTIONS_VERSION=34`。收藏版沿用首次安装时的签名。换机后，Gradle 自动生成的调试密钥无法覆盖旧版。请在仓库外保管原签名材料，对 APK 副本重新签名，用 `apksigner verify --print-certs` 对照已发布版本核验证书，并确认包名为 `com.perol.pixez.library.debug`。不要卸载旧版来解决签名冲突。
-4. 后续发布同步递增 Gradle 中的收藏版版本号、版本名和上述版本参数。核对应用 ID、版本号和签名证书后再上传到 GitHub Releases。使用 `v13` 这样的整数标签，先执行 `dart tool/create_collection_manifest.dart 34 PixEz-Collections-v34-arm64.apk notes.md`（第三个参数为发布说明文件），同时上传 APK 和生成的 `collections.json` 并设为最新正式版。发布后用 `dart tool/verify_collection_release.dart 34` 从公开地址下载，验证版本与 SHA-256。请勿上传密钥或包含本机登录信息的文件。
+3. 运行 `flutter test --no-pub`，再执行 `flutter build apk --release --no-pub --target-platform android-arm64 --split-per-abi --dart-define=COLLECTIONS_VERSION=35`。收藏版沿用首次安装时的签名。换机后，Gradle 自动生成的调试密钥无法覆盖旧版。请在仓库外保管原签名材料，对 APK 副本重新签名，用 `apksigner verify --print-certs` 对照已发布版本核验证书，并确认包名为 `com.perol.pixez.library.debug`。不要卸载旧版来解决签名冲突。
+4. 后续发布同步递增 Gradle 中的收藏版版本号、版本名和上述版本参数。核对应用 ID、版本号和签名证书后再上传到 GitHub Releases。使用 `v13` 这样的整数标签，先执行 `dart tool/create_collection_manifest.dart 35 PixEz-Collections-v35-arm64.apk notes.md`（第三个参数为发布说明文件），同时上传 APK 和生成的 `collections.json` 并设为最新正式版。发布后用 `dart tool/verify_collection_release.dart 35` 从公开地址下载，验证版本与 SHA-256。请勿上传密钥或包含本机登录信息的文件。
 
 ---
 
