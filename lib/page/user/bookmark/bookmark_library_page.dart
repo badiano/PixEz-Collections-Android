@@ -37,8 +37,10 @@ part 'folder_tools.dart';
 part 'backup_dialog.dart';
 part 'tag_matching.dart';
 part 'rediscovery_controls.dart';
+part 'collection_insights_page.dart';
 
 enum _LibraryAction {
+  insights,
   duplicates,
   sync,
   completeIndex,
@@ -66,6 +68,7 @@ class BookmarkLibraryPage extends StatefulWidget {
     required this.accountId,
     required this.visibility,
   }) : _searchOnly = false,
+       _insight = null,
        _similarSource = null,
        _searchFolder = null,
        _searchAuthor = null;
@@ -75,8 +78,10 @@ class BookmarkLibraryPage extends StatefulWidget {
     required this.visibility,
     required BookmarkFolder? folder,
     BookmarkAuthor? author,
+    _InsightSelection? insight,
     int? source,
   }) : _similarSource = source,
+       _insight = insight,
        _searchOnly = true,
        _searchFolder = folder,
        _searchAuthor = author;
@@ -87,6 +92,7 @@ class BookmarkLibraryPage extends StatefulWidget {
   final int? _similarSource;
   final BookmarkFolder? _searchFolder;
   final BookmarkAuthor? _searchAuthor;
+  final _InsightSelection? _insight;
 
   @override
   State<BookmarkLibraryPage> createState() => _BookmarkLibraryPageState();
@@ -185,6 +191,11 @@ class _BookmarkLibraryPageState extends State<BookmarkLibraryPage> {
   void initState() {
     super.initState();
     _visibleArtworks = Future.value([]);
+    if (widget._insight case final selection?) {
+      _ids = _orderedIds = selection.ids;
+      _showPage(0);
+      return;
+    }
     if (widget._searchOnly) {
       _folder = widget._searchFolder?.id;
       _folderName = widget._searchFolder?.name;
@@ -326,6 +337,10 @@ class _BookmarkLibraryPageState extends State<BookmarkLibraryPage> {
     bool remember = false,
     bool suggestTags = false,
   }) async {
+    if (widget._insight != null) {
+      setState(() => _showPage(_start, force: true, checkpoint: false));
+      return;
+    }
     _searchTimer?.cancel();
     final query = _searchQuery;
     final author = widget._searchAuthor;
@@ -497,6 +512,7 @@ class _BookmarkLibraryPageState extends State<BookmarkLibraryPage> {
 
   void _toggleShuffle() {
     if (widget._searchOnly &&
+        widget._insight == null &&
         widget._similarSource == null &&
         widget._searchAuthor == null &&
         !_shuffled) {
@@ -1560,6 +1576,27 @@ class _BookmarkLibraryPageState extends State<BookmarkLibraryPage> {
   @override
   Widget build(BuildContext context) {
     final end = min(_start + _pageSize, _ids.length);
+    if (widget._insight case final selection?) {
+      return Scaffold(
+        appBar: AppBar(
+          title: Text(selection.title, overflow: TextOverflow.ellipsis),
+          actions: [
+            IconButton(
+              tooltip: _shuffled ? '恢复顺序' : '打乱结果',
+              icon: Icon(_shuffled ? Icons.undo : Icons.shuffle),
+              onPressed: _toggleShuffle,
+            ),
+          ],
+        ),
+        body: Column(
+          children: [
+            if (_message case final message?) Text(message),
+            Expanded(child: _buildArtworks()),
+            if (_ids.isNotEmpty) _buildPager(end),
+          ],
+        ),
+      );
+    }
     final similar = widget._similarSource != null;
     final search = widget._searchOnly && !similar;
     final author = widget._searchAuthor;
@@ -1698,6 +1735,8 @@ class _BookmarkLibraryPageState extends State<BookmarkLibraryPage> {
                 tooltip: '更多',
                 onSelected: (action) {
                   switch (action) {
+                    case _LibraryAction.insights:
+                      unawaited(_openInsights());
                     case _LibraryAction.duplicates:
                       unawaited(_duplicates());
                     case _LibraryAction.sync:
@@ -1717,6 +1756,10 @@ class _BookmarkLibraryPageState extends State<BookmarkLibraryPage> {
                   }
                 },
                 itemBuilder: (_) => [
+                  const PopupMenuItem(
+                    value: _LibraryAction.insights,
+                    child: Text('收藏统计与兴趣分析'),
+                  ),
                   PopupMenuItem(
                     value: _LibraryAction.sync,
                     enabled: !_indexing && !_syncing,
@@ -2515,6 +2558,7 @@ class _BookmarkLibraryPageState extends State<BookmarkLibraryPage> {
                   lightingStore: _lighting,
                   onOpen: () {
                     if (widget._searchOnly &&
+                        widget._insight == null &&
                         widget._similarSource == null &&
                         widget._searchAuthor == null)
                       unawaited(_rememberSearch());

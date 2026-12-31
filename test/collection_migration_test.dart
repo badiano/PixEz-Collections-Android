@@ -20,6 +20,9 @@ void main() {
         version: 3,
         onCreate: (db, _) async {
           await db.execute(
+            'CREATE TABLE bookmark_cursor(account_id INTEGER,visibility TEXT,next_url TEXT,position INTEGER)',
+          );
+          await db.execute(
             'CREATE TABLE bookmark_index (account_id INTEGER,visibility TEXT,artwork_id INTEGER,position INTEGER,artwork_json TEXT,search_text TEXT,tag_labels TEXT,author_id INTEGER,author_name TEXT,author_account TEXT,author_text TEXT,PRIMARY KEY(account_id,visibility,artwork_id), UNIQUE(account_id,visibility,position))',
           );
           await db.execute(
@@ -71,6 +74,15 @@ void main() {
     await store.saveCursor(round.savedId!, 300);
     final resumed = (await store.rounds('migration'))[false]!;
     expect(resumed.ids[resumed.cursor], round.ids[300]);
+    final stats = await store.insights(
+      visibility: BookmarkVisibility.public,
+      views: const {},
+    );
+    expect(stats.ids, hasLength(10000));
+    expect(stats.filed, unorderedEquals([100, 2]));
+    expect(stats.authors.single.ids, hasLength(10000));
+    expect(stats.tags.first.ids, hasLength(6000));
+    expect(stats.unknown, hasLength(10000));
     expect(await store.folderArtworkIds('a'), [100, 2]);
   }, timeout: const Timeout(Duration(minutes: 2)));
 }

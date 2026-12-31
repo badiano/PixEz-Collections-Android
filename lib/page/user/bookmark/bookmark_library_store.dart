@@ -15,6 +15,7 @@ import 'package:sqflite/sqflite.dart';
 
 part 'library_backup.dart';
 part 'rediscovery.dart';
+part 'collection_insights.dart';
 
 enum BookmarkVisibility { public, private }
 

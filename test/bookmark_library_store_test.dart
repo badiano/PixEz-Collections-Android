@@ -3161,6 +3161,149 @@ void main() {
     },
   );
 
+  test(
+    'statistics deduplicate visibility, manual folders, authors and aliases',
+    () async {
+      final store = BookmarkLibraryStore(3901);
+      final now = DateTime(2027, 1, 10);
+      final views = {
+        1: now.millisecondsSinceEpoch,
+        2: now.subtract(const Duration(days: 30)).millisecondsSinceEpoch,
+        3: now.subtract(const Duration(days: 60)).millisecondsSinceEpoch,
+        5: now.add(const Duration(days: 1)).millisecondsSinceEpoch,
+        99: now.millisecondsSinceEpoch,
+      };
+      final a = _artwork(1)
+        ..user.name = '同名'
+        ..tags = [
+          Tags(name: 'ガルクラ', translatedName: 'Girls Band Cry'),
+          Tags(name: 'GBC'),
+        ];
+      await store.savePage(
+        visibility: BookmarkVisibility.public,
+        requestedUrl: null,
+        nextUrl: null,
+        artworks: [
+          a,
+          _artwork(2)
+            ..user.name = '同名'
+            ..tags = [Tags(name: 'GBC')],
+          _artwork(3)
+            ..user.id = 2
+            ..user.name = '同名'
+            ..tags = [Tags(name: '星空', translatedName: 'starry sky')],
+        ],
+      );
+      await store.savePage(
+        visibility: BookmarkVisibility.private,
+        requestedUrl: null,
+        nextUrl: 'next',
+        artworks: [
+          a,
+          _artwork(4)
+            ..user.id = 3
+            ..tags = [Tags(name: '夜空')],
+          _artwork(5)..user.id = 3,
+        ],
+      );
+      await store.savePage(
+        visibility: BookmarkVisibility.public,
+        refresh: true,
+        requestedUrl: null,
+        nextUrl: 'in-progress',
+        artworks: [_artwork(99)],
+      );
+      await store.saveAliases([
+        ['星空', '夜空'],
+      ]);
+      await store.addToFolder(await store.createFolder('a'), [1, 99]);
+      await store.addToFolder(await store.createFolder('b'), [1]);
+      await store.createFolder('自动', rule: TagQuery.parse('GBC'));
+      final before = await store.exportBackup();
+      final stats = await store.insights(
+        visibility: null,
+        views: views,
+        now: now,
+      );
+      expect(stats.ids, unorderedEquals([1, 2, 3, 4, 5]));
+      expect(stats.counts, {'public': 3, 'private': 3});
+      expect(stats.incomplete, ['private']);
+      expect(stats.authors, hasLength(3));
+      expect(stats.tags, hasLength(2));
+      expect(
+        stats.tags.singleWhere((r) => r.label == '星空').ids,
+        unorderedEquals([3, 4]),
+      );
+      expect(stats.filed, [1]);
+      expect(stats.unfiled, unorderedEquals([2, 3, 4, 5]));
+      expect(stats.recent, unorderedEquals([1, 2]));
+      expect(stats.older, [3]);
+      expect(stats.unknown, unorderedEquals([4, 5]));
+      expect(stats.tagged, 4);
+      expect(stats.recentTagged, 2);
+      expect(
+        stats.difference(
+          stats.changes.singleWhere((r) => r.key == tagKey('GBC')),
+        ),
+        .5,
+      );
+      expect(
+        stats.difference(stats.changes.singleWhere((r) => r.label == '星空')),
+        -.5,
+      );
+      final weekly = await store.insights(
+        visibility: BookmarkVisibility.public,
+        views: views,
+        days: 7,
+        now: now,
+      );
+      expect(weekly.ids, [1, 2, 3]);
+      expect(weekly.recent, [1]);
+      expect(weekly.incomplete, isEmpty);
+      final private = await store.insights(
+        visibility: BookmarkVisibility.private,
+        views: views,
+        days: 90,
+        now: now,
+      );
+      expect(private.ids, [1, 4, 5]);
+      expect(
+        (await BookmarkLibraryStore(
+          3902,
+        ).insights(visibility: null, views: views)).ids,
+        isEmpty,
+      );
+      expect(await store.exportBackup(), before);
+    },
+  );
+
+  test(
+    'statistics include ID-only restores without inferring interests',
+    () async {
+      final store = BookmarkLibraryStore(3903);
+      await store.importBackup(
+        jsonEncode({
+          'accountId': 3903,
+          'version': 1,
+          'folders': [],
+          'cursors': {},
+          'index': {
+            'public': [51, 52],
+            'private': [],
+          },
+        }),
+      );
+      final stats = await store.insights(visibility: null, views: null);
+      expect(stats.ids, [51, 52]);
+      expect(stats.missingAuthors, 2);
+      expect(stats.authors, isEmpty);
+      expect(stats.tags, isEmpty);
+      expect(stats.historyAvailable, isFalse);
+      expect(stats.changes, isEmpty);
+      expect(stats.unfiled, stats.ids);
+    },
+  );
+
   testWidgets('PixEz library supports range shuffle, search and folders', (
     tester,
   ) async {
@@ -3203,6 +3346,7 @@ void main() {
           for (final id in [557, 558])
             _artwork(id)
               ..imageUrls = tall.imageUrls
+              ..tags = [Tags(name: '海岸')]
               ..user.id = id,
         ],
       );
@@ -3302,6 +3446,63 @@ void main() {
         await tester.pump();
       }
     });
+    await tester.tap(find.byTooltip('更多').first);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 500));
+    await tester.runAsync(() async {
+      final history = IllustPersistProvider();
+      await history.open();
+      await history.beginReading(
+        IllustPersist(
+          illustId: 555,
+          userId: 1,
+          pictureUrl: '',
+          time: DateTime.now().millisecondsSinceEpoch,
+          title: '',
+          userName: '',
+        ),
+        126,
+        ['冬景'],
+      );
+      await tester.tap(find.text('收藏统计与兴趣分析'));
+      await _waitFor(tester, find.text('已索引作品'));
+    });
+    await tester.pump(const Duration(milliseconds: 500));
+    await tester.runAsync(() async {
+      await tester.tap(find.text('私密'));
+      await _waitFor(tester, find.text('当前范围还没有已索引的收藏。'));
+      await tester.tap(find.text('全部'));
+      await _waitFor(tester, find.text('收藏夹覆盖率'));
+      await tester.tap(find.text('近 7 天'));
+      await _waitFor(tester, find.text('近 7 天打开过'));
+      await tester.drag(find.byType(pixez_ui.CustomScrollView).last, const pixez_ui.Offset(0, -480));
+      await tester.pumpAndSettle();
+      expect(find.text('+50.0 个百分点'), findsOneWidget);
+      await tester.ensureVisible(find.text('近期').first);
+      await tester.tap(find.text('近期').first);
+      await _waitFor(tester, find.byType(IllustCard));
+      await tester.pump(const Duration(milliseconds: 500));
+      expect(find.text('近 7 天 · 冬景'), findsOneWidget);
+      expect(find.byType(IllustCard), findsOneWidget);
+      await tester.binding.handlePopRoute();
+      await tester.pump(const Duration(milliseconds: 500));
+      await _waitFor(tester, find.text('兴趣变化'));
+      await tester.drag(find.byType(pixez_ui.CustomScrollView).last, const pixez_ui.Offset(0, 600));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('未分类'));
+      await _waitFor(tester, find.byType(IllustCard));
+    });
+    await tester.pump(const Duration(milliseconds: 500));
+    expect(find.text('重温'), findsOneWidget);
+    await tester.runAsync(() async {
+      await tester.binding.handlePopRoute();
+      await tester.pump(const Duration(milliseconds: 500));
+      await _waitFor(tester, find.text('收藏夹覆盖率'));
+    });
+    await tester.pump(const Duration(milliseconds: 500));
+    await tester.binding.handlePopRoute();
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 500));
     await tester.tap(find.byTooltip('更多').first);
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 500));

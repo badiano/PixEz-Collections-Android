@@ -10,7 +10,10 @@ typedef _RoundChoice = ({
 
 extension _RediscoveryControls on _BookmarkLibraryPageState {
   String get _roundScope => Rediscovery.scopeKey([
-    if (widget._searchOnly) ...[
+    if (widget._insight case final selection?) ...[
+      'insights',
+      selection.scope,
+    ] else if (widget._searchOnly) ...[
       'search',
       _searchScope,
       widget._searchAuthor?.id,
@@ -100,12 +103,13 @@ extension _RediscoveryControls on _BookmarkLibraryPageState {
         builder: (_) => _RoundPicker(
           saved,
           _orderedIds,
-          widget._searchOnly
-              ? '当前搜索结果'
-              : _folderName ??
-                    (widget.visibility == BookmarkVisibility.public
-                        ? '公开收藏'
-                        : '私密收藏'),
+          widget._insight?.title ??
+              (widget._searchOnly
+                  ? '当前搜索结果'
+                  : _folderName ??
+                        (widget.visibility == BookmarkVisibility.public
+                            ? '公开收藏'
+                            : '私密收藏')),
         ),
       );
       if (!mounted || choice == null || scope != _roundScope) return;
