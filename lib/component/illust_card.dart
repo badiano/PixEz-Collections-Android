@@ -201,6 +201,7 @@ class _IllustCardState extends State<IllustCard> {
             tag: tag,
             child: PixivImage(
               store.illusts!.imageUrls.squareMedium,
+              thumbnail: true,
               fit: BoxFit.fitWidth,
             ),
           )
@@ -208,6 +209,7 @@ class _IllustCardState extends State<IllustCard> {
             tag: tag,
             child: PixivImage(
               url,
+              thumbnail: true,
               fit: BoxFit.fitWidth,
               cacheHeaderData: PixEzCacheHeaderData(key: tag, quality: quality),
             ),

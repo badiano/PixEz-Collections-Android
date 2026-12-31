@@ -57,7 +57,9 @@ if (keystorePropertiesFile.exists()) {
 val isGooglePlay = dartEnvironmentVariables["IS_GOOGLEPLAY"] as Boolean
 
 val isLibraryBuild = providers.gradleProperty("pixezLibraryBuild").orNull == "true"
+val isBenchmark = isLibraryBuild && dartEnvironmentVariables["PIXEZ_BENCH"] == true
 val packageName = when {
+    isBenchmark -> "com.perol.pixez.library.bench"
     isLibraryBuild -> "com.perol.pixez.library"
     isGooglePlay -> "com.perol.play.pixez"
     else -> "com.perol.pixez"
@@ -81,7 +83,11 @@ android {
 
     defaultConfig {
         applicationId = packageName
-        manifestPlaceholders["pixezAppLabel"] = if (isLibraryBuild) "PixEz 收藏版" else "PixEz"
+        manifestPlaceholders["pixezAppLabel"] = when {
+            isBenchmark -> "PixEz 性能测试"
+            isLibraryBuild -> "PixEz 收藏版"
+            else -> "PixEz"
+        }
         minSdk = flutter.minSdkVersion
         targetSdk = 37
         versionCode = if (isLibraryBuild) 10010183 else 10010150

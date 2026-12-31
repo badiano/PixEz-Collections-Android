@@ -420,7 +420,7 @@ class _IllustThumbnailPage extends StatelessWidget {
                 fit: StackFit.expand,
                 children: [
                   if (thumbnailUrl != null && thumbnailUrl.isNotEmpty)
-                    PixivImage(thumbnailUrl, fit: BoxFit.contain, fade: false),
+                    PixivImage(thumbnailUrl, thumbnail: true, fit: BoxFit.contain, fade: false),
                   Positioned(
                     bottom: 4,
                     right: 4,

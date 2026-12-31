@@ -23,6 +23,8 @@ import 'package:material_ui/material_ui.dart';
 import 'package:flutter_cache_manager_dio/flutter_cache_manager_dio.dart';
 
 import 'package:pixez/er/hoster.dart';
+import 'package:pixez/component/thumbnail_trial.dart';
+import 'package:pixez/component/browsing_benchmark.dart';
 import 'package:pixez/er/illust_cacher.dart';
 import 'package:pixez/er/pixiv_image_source.dart';
 import 'package:pixez/main.dart';
@@ -48,6 +50,7 @@ class PixEzCacheHeaderData {
 }
 
 class PixivImage extends StatefulWidget {
+  final bool thumbnail;
   final String url;
   final Widget? placeWidget;
   final bool fade;
@@ -60,6 +63,7 @@ class PixivImage extends StatefulWidget {
 
   PixivImage(
     this.url, {
+    this.thumbnail = false,
     this.placeWidget,
     this.fade = true,
     this.fit,
@@ -88,6 +92,12 @@ class PixivImage extends StatefulWidget {
       return;
     }
     final dio = Dio();
+    if (browsingTrial) {
+      dio.interceptors.add(InterceptorsWrapper(onRequest: (options, handler) {
+        BrowseRun.active?.request(options.uri.toString());
+        handler.next(options);
+      }));
+    }
     dio.interceptors.add(
       PixivImageSourceInterceptor(
         networkMode: () => userSetting.networkMode,
@@ -173,6 +183,13 @@ class _PixivImageState extends State<PixivImage> {
 
   @override
   Widget build(BuildContext context) {
+    if (browsingTrial && widget.thumbnail) {
+      return TrialThumbnail(key: ValueKey(url), builder: _image);
+    }
+    return _image(null);
+  }
+
+  Widget _image(int? decodeWidth) {
     final size = min(min(width ?? 60, height ?? 60), 60.0);
     return CachedNetworkImage(
       placeholder: (context, url) =>
@@ -202,8 +219,7 @@ class _PixivImageState extends State<PixivImage> {
         ),
       ),
       fadeOutDuration: widget.fade ? const Duration(milliseconds: 1000) : null,
-      // memCacheWidth: width?.toInt(),
-      // memCacheHeight: height?.toInt(),
+      memCacheWidth: decodeWidth,
       imageUrl: url,
       cacheManager: pixivCacheManager,
       height: height,

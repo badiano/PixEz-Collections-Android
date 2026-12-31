@@ -22,6 +22,8 @@ import 'package:cupertino_ui/cupertino_ui.dart'
 import 'package:dynamic_color/dynamic_color.dart';
 import 'package:flutter/material.dart' as legacy_material show ColorScheme;
 import 'package:material_ui/material_ui.dart';
+import 'package:pixez/component/browsing_benchmark.dart';
+import 'package:pixez/component/thumbnail_trial.dart';
 import 'package:flutter/scheduler.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_mobx/flutter_mobx.dart';
@@ -232,6 +234,7 @@ class _MyAppState extends State<MyApp> with WidgetsBindingObserver {
                       child = _buildMaskBuilder(context, child);
                     child = botToastBuilder(context, child);
                     I18n.context = context;
+                    if (browsingTrial) return BrowsePanel(child: child);
                     return child;
                   },
                   themeMode: userSetting.themeMode,

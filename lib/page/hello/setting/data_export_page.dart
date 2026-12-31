@@ -8,6 +8,8 @@ import 'package:pixez/i18n.dart';
 import 'package:pixez/main.dart';
 import 'package:pixez/models/glance_illust_persist.dart';
 import 'package:pixez/page/history/history_store.dart';
+import 'package:pixez/component/thumbnail_trial.dart';
+import 'package:pixez/page/hello/setting/image_cache_card.dart';
 
 class DataExportPage extends HookConsumerWidget {
   const DataExportPage({super.key});
@@ -25,6 +27,7 @@ class DataExportPage extends HookConsumerWidget {
               child: _buildColumn(context, ref),
             ),
             const SizedBox(height: 24),
+            if (browsingTrial) const ImageCacheCard(),
             Card(
               margin: EdgeInsets.symmetric(horizontal: 8.0),
               child: ListTile(
