@@ -34,6 +34,7 @@ import 'bookmark_library_store.dart';
 
 part 'folder_tools.dart';
 part 'backup_dialog.dart';
+part 'tag_matching.dart';
 
 enum _LibraryAction {
   duplicates,
@@ -1896,7 +1897,7 @@ class _BookmarkLibraryPageState extends State<BookmarkLibraryPage> {
     final theme = Theme.of(context);
     final scope = _searchScope == null ? '全部收藏（含私密）' : (_folderName ?? '当前收藏夹');
     final compact =
-        MediaQuery.sizeOf(context).width < 360 ||
+        MediaQuery.sizeOf(context).width < 410 ||
         MediaQuery.textScalerOf(context).scale(14) > 16;
     return Padding(
       padding: const EdgeInsets.fromLTRB(16, 4, 8, 4),
@@ -1930,6 +1931,26 @@ class _BookmarkLibraryPageState extends State<BookmarkLibraryPage> {
               ],
             ),
           ),
+          if (author == null &&
+              !_searchingAuthors &&
+              _searchInput.text.trim().isNotEmpty &&
+              !_searchInput.text.contains('://') &&
+              int.tryParse(_searchInput.text.trim()) == null)
+            IconButton(
+              tooltip: '标签匹配说明',
+              icon: const Icon(Icons.manage_search),
+              onPressed: () async {
+                final result = await _editMatching(
+                  context,
+                  _library,
+                  TagQuery.parse(_searchQuery),
+                );
+                if (mounted && result != null) {
+                  _tagMode = result.mode;
+                  _searchFromSuggestion(result.display);
+                }
+              },
+            ),
           if (!_searchingAuthors)
             IconButton(
               tooltip: _filtered ? '高级筛选 · ${_filters.summary}' : '高级筛选',
@@ -2551,10 +2572,12 @@ class _FolderThumb extends StatefulWidget {
     required this.id,
     this.smart = false,
     this.details = false,
+    this.matchReason,
   });
   final BookmarkLibraryStore library;
   final int? id;
   final bool smart, details;
+  final String Function(Illusts)? matchReason;
   @override
   State<_FolderThumb> createState() => _FolderThumbState();
 }
@@ -2633,6 +2656,16 @@ class _FolderThumbState extends State<_FolderThumb> {
                         'ID ${widget.id}',
                         style: Theme.of(context).textTheme.bodySmall,
                       ),
+                      if (visible && widget.matchReason != null)
+                        Text(
+                          widget.matchReason!(work),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: Theme.of(context).textTheme.bodySmall
+                              ?.copyWith(
+                                color: Theme.of(context).colorScheme.primary,
+                              ),
+                        ),
                     ],
                   ),
                 ),
@@ -2873,7 +2906,6 @@ class _SmartEditorState extends State<_SmartEditor> {
   @override
   Widget build(BuildContext context) {
     final rule = TagQuery.parse(input.text, mode: mode);
-    final aliases = rule.terms.expand(tagAliases).toSet();
     return SafeArea(
       child: SingleChildScrollView(
         padding: EdgeInsets.fromLTRB(
@@ -2973,12 +3005,23 @@ class _SmartEditorState extends State<_SmartEditor> {
                 mode: mode,
                 onChanged: (v) => setState(() => mode = v),
               ),
-            if (aliases.length > rule.terms.length)
-              Padding(
-                padding: const EdgeInsets.symmetric(vertical: 10),
-                child: Text(
-                  '已关联 · ' + aliases.take(10).join('、'),
-                  style: Theme.of(context).textTheme.bodySmall,
+            if (rule.terms.isNotEmpty)
+              Align(
+                alignment: Alignment.centerLeft,
+                child: TextButton.icon(
+                  icon: const Icon(Icons.manage_search),
+                  label: const Text('匹配说明与精确标签'),
+                  onPressed: () async {
+                    final result = await _editMatching(
+                      context,
+                      widget.library,
+                      rule,
+                    );
+                    if (!mounted || result == null) return;
+                    mode = result.mode;
+                    input.text = result.editable.join(' ');
+                    changed();
+                  },
                 ),
               ),
             TagMatchPreview(library: widget.library, rule: rule),
@@ -3017,6 +3060,7 @@ class TagMatchPreview extends StatefulWidget {
 class _TagMatchPreviewState extends State<TagMatchPreview> {
   Timer? delay;
   Future<TagPreviewIndex>? index;
+  TagPreviewIndex? ready;
   int? revision;
   List<int>? matches;
   bool failed = false;
@@ -3052,7 +3096,10 @@ class _TagMatchPreviewState extends State<TagMatchPreview> {
         ));
         if (!mounted || request != current) return;
         final ids = data.match(widget.rule);
-        setState(() => matches = ids);
+        setState(() {
+          ready = data;
+          matches = ids;
+        });
       } catch (_) {
         if (!mounted || request != current) return;
         setState(() {
@@ -3070,6 +3117,8 @@ class _TagMatchPreviewState extends State<TagMatchPreview> {
   }
 
   void open(List<int> ids) {
+    final preview = ready!;
+    final rule = widget.rule;
     FocusScope.of(context).unfocus();
     final library = widget.library;
     showModalBottomSheet<void>(
@@ -3094,7 +3143,6 @@ class _TagMatchPreviewState extends State<TagMatchPreview> {
               Expanded(
                 child: ListView.builder(
                   itemCount: ids.length,
-                  itemExtent: 68,
                   itemBuilder: (_, i) => Padding(
                     padding: const EdgeInsets.symmetric(
                       horizontal: 16,
@@ -3104,6 +3152,7 @@ class _TagMatchPreviewState extends State<TagMatchPreview> {
                       key: ValueKey(ids[i]),
                       library: library,
                       id: ids[i],
+                      matchReason: (work) => preview.reason(rule, work),
                       details: true,
                       smart: true,
                     ),

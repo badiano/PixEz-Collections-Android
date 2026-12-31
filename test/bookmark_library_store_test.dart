@@ -1559,6 +1559,86 @@ void main() {
     );
   });
 
+  test('v36 exact tags stay scoped across search, preview and saved rules', () async {
+    final db = BookmarkLibraryStore(3601);
+    final works = [
+      _artwork(1)..tags = [Tags(name: 'gbc'), Tags(name: '雨')],
+      _artwork(2)..tags = [Tags(name: 'ガールズバンドクライ'), Tags(name: '雨')],
+      _artwork(3)..tags = [Tags(name: '楽隊', translatedName: 'GBC'), Tags(name: '雨')],
+      _artwork(4)..tags = [Tags(name: 'GBCextra'), Tags(name: '雨')],
+      _artwork(5)..tags = [Tags(name: 'GBC'), Tags(name: '雨'), Tags(name: '漫画')],
+      _artwork(6)..tags = [Tags(name: 'GBC')],
+    ];
+    await db.prependArtworks(BookmarkVisibility.public, works);
+    final preview = await db.previewIndex();
+    for (final label in ['GBC', 'Girls Band Cry', 'ガールズバンドクライ']) {
+      expect(preview.match(TagQuery.parse(label)), [1, 2, 3, 5, 6]);
+      expect(await db.searchArtworkIds(label), [1, 2, 3, 5, 6]);
+    }
+    for (final rule in ['=GBC +雨 -漫画', '[=GBC OR 星] AND [雨] -漫画']) {
+      final query = TagQuery.parse(rule);
+      expect(query.pixiv, isNot(contains('=')));
+      expect(query.pixiv, isNot(contains('ガルクラ')));
+      expect(preview.match(query), [1, 3]);
+      expect(preview.reason(query, works[2]), contains('译名 GBC'));
+      expect(await db.searchArtworkIds(rule), [1, 3]);
+      final folder = await db.createFolder(rule, rule: query);
+      expect(await db.folderArtworkIds(folder), [1, 3]);
+      expect(orderSearchPage(works, rule, SearchOrder.original).map((w) => w.id), [1, 3]);
+      expect(works.where(query.matches).map((w) => w.id), [1, 3]);
+    }
+    expect(await db.searchArtworkIds('雨 -=GBC'), [2, 4]);
+    expect(preview.match(TagQuery.parse('[雨] -=GBC')), [2, 4]);
+    expect(TagQuery.parse('=GBC =ガルクラ').terms, hasLength(2));
+    final file = await db.exportBackup();
+    expect((await db.reviewBackup(file)).hasAdditions, isFalse);
+  });
+
+  test('literal tags bypass account aliases and titles after restore', () async {
+    final db = BookmarkLibraryStore(3602);
+    await db.saveAliases([['星空', '夜空']]);
+    await db.prependArtworks(BookmarkVisibility.public, [
+      _artwork(1)..tags = [Tags(name: '星空')],
+      _artwork(2)..tags = [Tags(name: '夜空')],
+      _artwork(3)..title = '星空',
+    ]);
+    expect(await db.searchArtworkIds('星空'), [1, 2, 3]);
+    expect(await db.searchArtworkIds('=星空'), [1]);
+    final folder = await db.createFolder('精确', rule: TagQuery.parse('=星空'));
+    final file = await db.exportBackup();
+    await db.deleteFolder(folder);
+    await db.importBackup(file);
+    expect(await db.folderArtworkIds(folder), [1]);
+    expect((await db.smartRules())[folder], '=星空');
+    expect(await db.customAliases(), [['星空', '夜空']]);
+  });
+
+  test('ambiguous initials and translations explain why expansion stops', () {
+    final rows = [
+      {'tag_labels':'Red Blue Day\nRain Before Dawn\n春\n秋',
+       'tag_pairs':'[["春","季节"],["秋","季节"]]'},
+    ];
+    final lex = buildTagLexicon(rows);
+    expect(lex.explain('RBD'), contains('歧义'));
+    expect(lex.explain('季节'), contains('歧义'));
+    expect(lex.resolve('RBD'), isNot(lex.resolve('Rain Before Dawn')));
+    final custom = buildTagLexicon(rows, [['RBD', 'RainBeforeDawn']]);
+    expect(custom.explain('RBD'), contains('自定义词典'));
+    expect(custom.explain('RBD'), isNot(contains('歧义')));
+    expect(custom.explain('gbc'), contains('内置别名'));
+  });
+
+  testWidgets('tag matching editor preserves groups, must and exclusions', (tester) async {
+    final rule = TagQuery.parse('[GBC OR 星] AND [雨] +猫 -漫画');
+    await tester.pumpWidget(_navigationApp(TagMatchingDialog(rule, const TagLexicon())));
+    await tester.tap(find.text('GBC'));
+    await tester.pumpAndSettle();
+    expect(find.text('[=GBC OR 星] AND [雨] +猫 -漫画'), findsOneWidget);
+    await tester.tap(find.text('GBC'));
+    await tester.pumpAndSettle();
+    expect(find.text(rule.display), findsOneWidget);
+  });
+
   test(
     'combined tags work across folders, local keyword search and online exact ranking',
     () async {

@@ -1915,19 +1915,23 @@ List<int> _matchSmart(
     }
   }
   final links = learnTagLinks(data.rows, data.groups);
-  String resolve(String key) => links[key] ?? key;
-  final include = {for (final term in query.terms) term: resolve(tagKey(term))};
-  final must = query.must.map(tagKey).map(resolve).toSet();
+  final lexicon = TagLexicon(links);
+  final literal = query.hasLiteral;
+  final include = {
+    for (final term in query.terms) term: termKey(term, lexicon),
+  };
+  final must = query.must.map((t) => termKey(t, lexicon)).toSet();
   final exclude = query.exclusions
-      .map((e) => resolve(tagKey(e.substring(1))))
+      .map((e) => termKey(e.substring(1), lexicon))
       .toSet();
   final matches = <int>{};
   for (final row in data.rows) {
-    final tags = (row['tag_labels'] as String)
-        .split('\n')
-        .map((t) => resolve(keys[t]!))
-        .where((key) => key.isNotEmpty)
-        .toSet();
+    final tags = <String>{};
+    for (final t in (row['tag_labels'] as String).split('\n')) {
+      final key = keys[t]!;
+      if (key.isNotEmpty) tags.add(links[key] ?? key);
+      if (literal) tags.add(literalKey(t));
+    }
     if (!must.every(tags.contains) || exclude.any(tags.contains)) continue;
     if (query.accepts((term) => tags.contains(include[term])))
       matches.add(row['artwork_id'] as int);
@@ -1940,6 +1944,8 @@ List<int> _matchSmart(
 Map<String, String> learnTagLinks(
   List<Map<String, Object?>> rows, [
   List<List<String>> groups = const [],
+  Map<String, Set<String>>? ambiguous,
+  Map<String, String>? sources,
 ]) {
   final labels = <String>{};
   final names = <String, Set<String>>{};
@@ -1958,13 +1964,19 @@ Map<String, String> learnTagLinks(
   }
   final links = <String, String>{};
   for (final entry in names.entries) {
+    if (entry.value.length > 1) ambiguous?[entry.key] = entry.value;
     if (entry.value.length != 1 || tagAliases(entry.key).length > 1) continue;
     final target = entry.value.single;
-    if (!names.containsKey(target)) links[entry.key] = target;
+    if (!names.containsKey(target)) {
+      links[entry.key] = target;
+      sources?[entry.key] = 'Pixiv 译名';
+    }
   }
-  for (final entry in inferInitials(labels).entries) {
-    if (!names.containsKey(entry.key))
+  for (final entry in inferInitials(labels, ambiguous).entries) {
+    if (!names.containsKey(entry.key)) {
       links[entry.key] = links[entry.value] ?? entry.value;
+      sources?[entry.key] = '英文首字母';
+    }
   }
   final owners = <String, String>{
     for (final group in groups)
@@ -1972,6 +1984,10 @@ Map<String, String> learnTagLinks(
   };
   links.updateAll((key, target) => owners[target] ?? target);
   links.addAll(owners);
+  for (final key in owners.keys) {
+    sources?[key] = '自定义词典';
+    ambiguous?.remove(key);
+  }
   return links;
 }
 
@@ -1983,7 +1999,9 @@ TagLexicon buildTagLexicon(
   List<Map<String, Object?>> rows, [
   List<List<String>> groups = const [],
 ]) {
-  final links = learnTagLinks(rows, groups);
+  final ambiguous = <String, Set<String>>{};
+  final sources = <String, String>{};
+  final links = learnTagLinks(rows, groups, ambiguous, sources);
   final forms = <String, Set<String>>{
     for (final group in groups)
       tagKey(group.first): {...group, ...group.expand(tagAliases)},
@@ -2003,7 +2021,7 @@ TagLexicon buildTagLexicon(
       (forms[entry.value] ??= <String>{}).add(entry.key);
     }
   }
-  return TagLexicon(links, forms);
+  return TagLexicon(links, forms, ambiguous, sources);
 }
 
 class TagPreviewIndex {
@@ -2013,10 +2031,31 @@ class TagPreviewIndex {
   final List<int>? _scope;
   TagPreviewIndex._(this._ids, this._byTag, this._lexicon, this._scope);
 
+  String reason(TagQuery query, Illusts work) {
+    final reasons = <String>[];
+    for (final term in {...query.terms, ...query.must}) {
+      final target = termKey(term, _lexicon);
+      bool hit(String label) => isLiteralTag(term)
+          ? literalKey(label) == target
+          : _lexicon.resolve(label) == target;
+      for (final tag in work.tags) {
+        if (hit(tag.name)) {
+          reasons.add(tag.name == term ? term : '$term ← ${tag.name}');
+          break;
+        }
+        if (tag.translatedName != null && hit(tag.translatedName!)) {
+          reasons.add('$term ← 译名 ${tag.translatedName}');
+          break;
+        }
+      }
+    }
+    return reasons.isEmpty ? '' : '命中 · ${reasons.join("、")}';
+  }
+
   List<int> match(TagQuery query) {
     if (query.terms.isEmpty) return [];
     Set<int> rows(String term) =>
-        _byTag[_lexicon.resolve(term)] ?? const <int>{};
+        _byTag[termKey(term, _lexicon)] ?? const <int>{};
     final candidates = <int>{for (final t in query.terms) ...rows(t)};
     final result = <int>{};
     final resolved = {
@@ -2056,6 +2095,7 @@ TagPreviewIndex _buildPreview(
     for (final label in (row['tag_labels'] as String).split('\n')) {
       final key = keys.putIfAbsent(label, () => lexicon.resolve(label));
       if (key.isNotEmpty) (byTag[key] ??= <int>{}).add(i);
+      (byTag[literalKey(label)] ??= <int>{}).add(i);
     }
   }
   return TagPreviewIndex._(ids, byTag, lexicon, data.scope);

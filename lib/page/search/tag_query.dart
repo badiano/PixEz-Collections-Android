@@ -55,8 +55,12 @@ final _concepts = {
 
 /// Infer initials only for unambiguous multi-word Latin tags in this library.
 /// Never merge two titles just because they share an abbreviation.
-Map<String, String> inferInitials(Iterable<String> labels) {
+Map<String, String> inferInitials(
+  Iterable<String> labels, [
+  Map<String, Set<String>>? ambiguous,
+]) {
   final candidates = <String, Set<String>>{};
+  final spellings = <String, String>{};
   for (final label in labels) {
     final words = label
         .replaceAllMapped(RegExp(r'([a-z])([A-Z])'), (m) => '${m[1]} ${m[2]}')
@@ -66,8 +70,15 @@ Map<String, String> inferInitials(Iterable<String> labels) {
         words.any((w) => !RegExp(r'^[a-zA-Z]+$').hasMatch(w)))
       continue;
     final key = words.map((w) => w[0]).join().toLowerCase();
-    if (!_concepts.containsKey(key))
-      (candidates[key] ??= <String>{}).add(tagKey(label));
+    if (!_concepts.containsKey(key)) {
+      final concept = tagKey(label);
+      (candidates[key] ??= <String>{}).add(concept);
+      if (ambiguous != null) spellings.putIfAbsent(concept, () => label);
+    }
+  }
+  for (final entry in candidates.entries) {
+    if (entry.value.length > 1)
+      ambiguous?[entry.key] = entry.value.map((k) => spellings[k]!).toSet();
   }
   return {
     for (final entry in candidates.entries)
@@ -98,7 +109,30 @@ Iterable<String> aliasSuggestions(String prefix) sync* {
 class TagLexicon {
   final Map<String, String> links;
   final Map<String, Set<String>> forms;
-  const TagLexicon([this.links = const {}, this.forms = const {}]);
+  final Map<String, Set<String>> ambiguous;
+  final Map<String, String> sources;
+  const TagLexicon([
+    this.links = const {},
+    this.forms = const {},
+    this.ambiguous = const {},
+    this.sources = const {},
+  ]);
+
+  String explain(String term) {
+    if (isLiteralTag(term)) return '仅匹配完整标签或译名，不扩展别名';
+    final key = tagKey(term);
+    final alternatives = ambiguous[key];
+    final labels = aliases(term)
+        .where((s) => s.toLowerCase() != term.toLowerCase())
+        .take(10);
+    final source =
+        sources[key] ?? (tagAliases(term).length > 1 ? '内置别名' : '标签与译名');
+    return [
+      if (alternatives != null)
+        '存在歧义，未自动合并 · ${alternatives.take(5).join("、")}',
+      if (labels.isNotEmpty) '$source · ${labels.join("、")}' else '没有其他关联写法',
+    ].join('\n');
+  }
 
   String resolve(String name) {
     final key = tagKey(name);
@@ -130,6 +164,11 @@ class TagLexicon {
     }
   }
 }
+
+bool isLiteralTag(String term) => term.startsWith('=') && term.length > 1;
+String literalKey(String label) => '\u0000${label.toLowerCase()}';
+String termKey(String term, TagLexicon lexicon) =>
+    isLiteralTag(term) ? literalKey(term.substring(1)) : lexicon.resolve(term);
 
 class TagQuery {
   final List<String> terms;
@@ -172,6 +211,22 @@ class TagQuery {
         ? groups.every(matchesGroup)
         : groups.any(matchesGroup);
   }
+
+  Iterable<String> get selectors sync* {
+    yield* terms;
+    yield* must;
+    yield* exclusions.map((t) => t.substring(1));
+  }
+
+  bool get hasLiteral => selectors.any(isLiteralTag);
+
+  TagQuery mapSelectors(String Function(String) convert) => TagQuery(
+    terms.map(convert).toList(),
+    mode,
+    exclusions.map((t) => '-${convert(t.substring(1))}').toList(),
+    must.map(convert).toList(),
+    groups.map((g) => g.map(convert).toList()).toList(),
+  );
 
   // Brackets leave parentheses in Pixiv character tags intact.
   static final _bracket = RegExp(r'\[([^\[\]]+)\]');
@@ -236,11 +291,11 @@ class TagQuery {
         parsed = TagMode.any;
       } else if (word.startsWith('+') && word.length > 1) {
         final term = word.substring(1);
-        requiredTags.putIfAbsent(tagKey(term), () => term);
+        requiredTags.putIfAbsent(termKey(term, const TagLexicon()), () => term);
       } else if (word.startsWith('-') && word.length > 1) {
         excluded.add(word);
       } else {
-        found.putIfAbsent(tagKey(word), () => word);
+        found.putIfAbsent(termKey(word, const TagLexicon()), () => word);
       }
     }
     if (found.isEmpty && requiredTags.isNotEmpty)
@@ -270,23 +325,23 @@ class TagQuery {
 
   String get pixiv => remote(const TagLexicon());
   String remote(TagLexicon lexicon) {
-    Iterable<String> expand(String term) => lexicon
-        .aliases(term)
-        .where(
-          (label) =>
-              label == term ||
-              (!label.contains(RegExp(r'[\s()]')) &&
-                  !label.startsWith('-') &&
-                  !label.startsWith('+') &&
-                  label != 'OR' &&
-                  label != 'AND'),
-        )
-        .take(14);
+    Iterable<String> expand(String term) =>
+        (isLiteralTag(term) ? [term.substring(1)] : lexicon.aliases(term))
+            .where(
+              (label) =>
+                  label == term ||
+                  (isLiteralTag(term) && label == term.substring(1)) ||
+                  (!label.contains(RegExp(r'[\s()]')) &&
+                      !label.startsWith('-') &&
+                      !label.startsWith('+') &&
+                      label != 'OR' &&
+                      label != 'AND'),
+            )
+            .take(14);
     if (terms.isEmpty) return display;
     String group(Iterable<String> labels) {
-      final unique = {
-        for (final label in labels) label.toLowerCase(): label,
-      }.values;
+      final unique = {for (final label in labels) label.toLowerCase(): label}
+          .values;
       return unique.length == 1
           ? unique.first
           : '( ' + unique.join(' OR ') + ' )';
@@ -314,21 +369,32 @@ class TagQuery {
           lexicon.resolve(translation),
       ],
     };
-    bool hit(String term) => tagAliases(term).any((name) {
-      final key = lexicon.resolve(name);
-      return key.isNotEmpty &&
-          labels.any(
-            (label) =>
-                label == key ||
-                (groups.isEmpty &&
-                    key.length >= 4 &&
-                    tagAliases(term).length == 1 &&
-                    label.contains(key)),
-          );
-    });
+    bool hit(String term) => isLiteralTag(term)
+        ? literalHit(artwork, term)
+        : tagAliases(term).any((name) {
+            final key = lexicon.resolve(name);
+            return key.isNotEmpty &&
+                labels.any(
+                  (label) =>
+                      label == key ||
+                      (groups.isEmpty &&
+                          key.length >= 4 &&
+                          tagAliases(term).length == 1 &&
+                          label.contains(key)),
+                );
+          });
     if (!must.every(hit) || exclusions.any((word) => hit(word.substring(1))))
       return false;
     return accepts(hit);
+  }
+
+  static bool literalHit(Illusts artwork, String term) {
+    final label = term.substring(1).toLowerCase();
+    return artwork.tags.any(
+      (t) =>
+          t.name.toLowerCase() == label ||
+          t.translatedName?.toLowerCase() == label,
+    );
   }
 
   (String, List<String>) sql(
@@ -338,6 +404,10 @@ class TagQuery {
   ]) {
     final args = <String>[];
     String group(String term) {
+      if (isLiteralTag(term)) {
+        args.add('\n${term.substring(1).toLowerCase()}\n');
+        return 'instr($column || char(10), ?) > 0';
+      }
       final labels = lexicon
           .aliases(term)
           .take(24)

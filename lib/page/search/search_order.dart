@@ -209,14 +209,17 @@ List<Illusts> orderSearchPage(
         if (tag.translatedName case final name?) lexicon.resolve(name),
       ],
     };
-    bool hit(String label) => tags.contains(lexicon.resolve(label));
+    bool hit(String label) => isLiteralTag(label)
+        ? TagQuery.literalHit(work, label)
+        : tags.contains(lexicon.resolve(label));
     if (tagSearch &&
         (!rule.must.every(hit) ||
             rule.exclusions.any((t) => hit(t.substring(1)))))
       continue;
     if (tagSearch &&
         rule.terms.isNotEmpty &&
-        (rule.groups.isNotEmpty ||
+        (rule.terms.any(isLiteralTag) ||
+            rule.groups.isNotEmpty ||
             rule.terms.every(
               (term) =>
                   tagAliases(term).length > 1 ||
