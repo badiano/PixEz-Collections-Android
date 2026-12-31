@@ -28,12 +28,14 @@ class PictureListPage extends StatefulWidget {
   final List<IllustStore> iStores;
   final String? heroString;
   final LightingStore? lightingStore;
+  final ValueChanged<int>? onArtworkChanged;
 
   const PictureListPage(
       {Key? key,
       required this.lightingStore,
       required this.store,
       required this.iStores,
+      this.onArtworkChanged,
       this.heroString})
       : super(key: key);
 
@@ -87,7 +89,12 @@ class _PictureListPageState extends State<PictureListPage> {
           ),
           child: PageView.builder(
             controller: _pageController,
-            onPageChanged: (index) => setState(() => _selected = index),
+            onPageChanged: (index) {
+              setState(() => _selected = index);
+              if (index < _iStores.length) {
+                widget.onArtworkChanged?.call(_iStores[index].id);
+              }
+            },
             physics: userSetting.swipeChangeArtwork
                 ? null
                 : NeverScrollableScrollPhysics(),

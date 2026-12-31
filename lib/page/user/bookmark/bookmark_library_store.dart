@@ -14,6 +14,7 @@ import 'package:pixez/page/search/search_order.dart';
 import 'package:sqflite/sqflite.dart';
 
 part 'library_backup.dart';
+part 'rediscovery.dart';
 
 enum BookmarkVisibility { public, private }
 
@@ -161,9 +162,10 @@ class BookmarkLibraryStore {
   static Future<Database> _open() async {
     return openDatabase(
       path.join(await getDatabasesPath(), 'bookmark_library.db'),
-      version: 8,
+      version: 9,
       onConfigure: (db) => db.execute('PRAGMA foreign_keys = ON'),
       onUpgrade: (db, oldVersion, _) async {
+        if (oldVersion < 9) await _createRounds(db);
         if (oldVersion < 8) await db.execute(_createPictures);
         if (oldVersion < 6) await db.execute(_createAliases);
         if (oldVersion < 5) await _createHistory(db);
@@ -194,6 +196,7 @@ class BookmarkLibraryStore {
         }
       },
       onCreate: (db, version) async {
+        await _createRounds(db);
         await db.execute(_createPictures);
         await db.execute(_createAliases);
         await _createHistory(db);

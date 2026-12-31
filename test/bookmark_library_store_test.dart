@@ -391,6 +391,8 @@ void main() {
         expect((await latest(88)).level, 2);
         expect((await latest(88)).time, 1000);
         await open(89, 3000);
+        expect((await history.lastReadTimes(88, includeLegacy: false))[2], 2000);
+        expect(await history.lastReadTimes(89, includeLegacy: false), {2: 3000});
         expect((await latest(89)).level, 0);
         expect((await latest(88)).level, 2);
         await open(89, 4000);
@@ -3029,6 +3031,136 @@ void main() {
     },
   );
 
+  test(
+    'rediscovery keeps order across scope changes and rejects stale progress',
+    () async {
+      final db = BookmarkLibraryStore(3801);
+      final round = LibraryRound('first', [9, 7, 8, 4, 2]);
+      final old = await db.saveRound('a', round);
+      round.moveTo(round.ids, 3);
+      await db.saveCursor(old, round.cursor);
+      final restored = (await BookmarkLibraryStore(3801).rounds('a'))[false]!;
+      final current = restored.remainingScope([44, 2, 9, 8, 4]);
+      expect(current, [9, 8, 4, 2]);
+      expect(current[restored.resumeOffset(current)], 4);
+      expect(await db.rounds('b'), isEmpty);
+      expect(await BookmarkLibraryStore(3802).rounds('a'), isEmpty);
+      await db.saveRound('a', LibraryRound('second', [2, 8]));
+      await db.saveCursor(old, 1);
+      expect((await db.rounds('a'))[false]!.cursor, 0);
+      await db.clearRounds('a');
+      expect(await db.rounds('a'), isEmpty);
+    },
+  );
+
+  test(
+    'daily picks stay fixed, rotate, and avoid recent batches across midnight',
+    () async {
+      final db = BookmarkLibraryStore(3803);
+      final now = DateTime(2027, 3, 1, 23, 59);
+      final tomorrow = now.add(const Duration(minutes: 2));
+      final ids = List.generate(130, (i) => i + 1);
+      final first = await db.makeRound(
+        ids,
+        ShuffleStyle.random,
+        dailySize: 30,
+        now: now,
+      );
+      expect(first.ids, hasLength(30));
+      await db.saveRound('a', first);
+      await db.saveCursor(first.savedId!, 20);
+      await db.saveRound('a', LibraryRound('shuffle', ids, date: now));
+      final saved = await db.rounds('a', now: now);
+      expect(saved[true]!.ids, first.ids);
+      expect(saved[true]!.cursor, 20);
+      expect(saved[false]!.cursor, 0);
+      final second = await db.makeRound(
+        ids,
+        ShuffleStyle.random,
+        dailySize: 50,
+        now: now,
+        previous: first.ids,
+      );
+      expect(second.ids.toSet().intersection(first.ids.toSet()), isEmpty);
+      await db.saveRound('a', second);
+      expect((await db.rounds('a', now: tomorrow)).keys, [false]);
+      final third = await db.makeRound(
+        ids,
+        ShuffleStyle.random,
+        dailySize: 100,
+        now: tomorrow,
+      );
+      expect(third.ids, hasLength(100));
+      expect(third.ids.toSet(), hasLength(100));
+      expect(
+        third.ids.take(50).toSet().intersection({...first.ids, ...second.ids}),
+        isEmpty,
+      );
+    },
+  );
+
+  test(
+    'rediscovery respects exclusions, indexed age, alias topics and authors',
+    () async {
+      final db = BookmarkLibraryStore(3804);
+      final now = DateTime(2027, 1, 20);
+      final views = {
+        1: now.millisecondsSinceEpoch,
+        2: now.subtract(const Duration(days: 60)).millisecondsSinceEpoch,
+      };
+      final ids = [1, 2, 3, 4, 5, 6];
+      await db.savePage(
+        visibility: BookmarkVisibility.public,
+        requestedUrl: null,
+        nextUrl: null,
+        artworks: [
+          for (final id in ids)
+            _artwork(id)
+              ..user.id = id % 2 + 1
+              ..tags = [
+                Tags(
+                  name: id.isEven
+                      ? '海'
+                      : id == 1
+                      ? 'GBC'
+                      : 'ガルクラ',
+                ),
+              ],
+        ],
+      );
+      final rested = await db.makeRound(
+        ids,
+        ShuffleStyle.rested,
+        views: views,
+        now: now,
+      );
+      expect(rested.ids.last, 1);
+      expect(rested.ids[4], 2);
+      for (final days in [7, 30, 90]) {
+        final filtered = await db.makeRound(
+          ids,
+          ShuffleStyle.random,
+          views: views,
+          now: now,
+          avoidDays: days,
+        );
+        expect(
+          filtered.ids,
+          unorderedEquals(days == 90 ? ids.skip(2) : ids.skip(1)),
+        );
+      }
+      final old = await db.makeRound(ids, ShuffleStyle.older);
+      expect(old.ids, ids.reversed.toList());
+      for (final mode in [ShuffleStyle.topics, ShuffleStyle.authors]) {
+        final round = await db.makeRound(ids, mode);
+        expect(round.ids, unorderedEquals(ids));
+        for (int i = 1; i < ids.length; i++) {
+          expect(round.ids[i].isEven, isNot(round.ids[i - 1].isEven));
+        }
+      }
+    },
+  );
+
   testWidgets('PixEz library supports range shuffle, search and folders', (
     tester,
   ) async {
@@ -3323,6 +3455,54 @@ void main() {
     });
     expect(visibleIds(), [555, 556, 557, 558]);
 
+    pixez_ui.ScaffoldMessenger.of(tester.element(find.text('重温'))).clearSnackBars();
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 500));
+    await tester.runAsync(() async {
+      await tester.tap(find.text('重温'));
+      await _waitFor(tester, find.text('收藏重温'));
+    });
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 500));
+    expect(find.text('范围打乱 · 2–3'), findsOneWidget);
+    await tester.tap(find.text('作者均衡'));
+    await tester.ensureVisible(find.text('生成今日重温'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 500));
+    await tester.runAsync(() async {
+      await tester.tap(find.text('生成今日重温'));
+      await _waitFor(tester, find.textContaining('每日重温 · 作者均衡'));
+      await _waitFor(tester, find.byKey(const pixez_ui.ValueKey(555)));
+    });
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 500));
+    expect(visibleIds(), unorderedEquals([555,556,557,558]));
+    final dailyOrder=visibleIds().toList();
+    await tester.runAsync(() async {
+      final firstCard=tester.widget<IllustCard>(find.byType(IllustCard).first);
+      firstCard.onArtworkChanged!(dailyOrder[1]);
+      await tester.pump();
+      await tester.tap(find.text('恢复顺序'));
+      await _waitFor(tester, find.byKey(const pixez_ui.ValueKey(555)));
+      await tester.tap(find.text('重温'));
+      await _waitFor(tester,find.text('继续第 3 件 · 共 4 件'));
+    });
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 500));
+    await tester.runAsync(() async {
+      await tester.tap(find.text('继续第 3 件 · 共 4 件'));
+      await _waitFor(tester,find.text('3–4 / 4'));
+      await _waitFor(tester,find.byType(IllustCard));
+    });
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 500));
+    expect(visibleIds(), dailyOrder.skip(2).toList());
+    await tester.runAsync(() async {
+      await tester.tap(find.text('恢复顺序'));
+      await _waitFor(tester, find.byKey(const pixez_ui.ValueKey(555)));
+    });
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 500));
     await tester.tap(find.byTooltip('搜索收藏'));
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 350));
@@ -3472,6 +3652,31 @@ void main() {
     await tester.pumpAndSettle();
     await tester.runAsync(() async {
       expect((await store.folders()).first.name, '第二个收藏夹');
+    });
+    expect(tester.takeException(), isNull);
+    await tester.runAsync(() async {
+      const url = 'https://example.com/collection-test.png';
+      final library = BookmarkLibraryStore(3805);
+      await library.savePage(visibility: scope, requestedUrl: null, nextUrl: null, artworks: [
+        for (var i=1; i<=50; i++) _artwork(i)
+          ..imageUrls = ImageUrls(squareMedium: url, medium: url, large: url),
+      ]);
+      await tester.pumpWidget(_navigationApp(const BookmarkLibraryPage(
+          key: pixez_ui.ValueKey('round-scroll'), accountId: 3805, visibility: scope)));
+      await _waitFor(tester,find.byType(IllustCard));
+      await tester.tap(find.text('打乱'));
+      await _waitFor(tester,find.textContaining('进度 0/50'));
+      await _waitFor(tester,find.byType(IllustCard));
+      await tester.drag(find.byType(WaterfallFlow),const pixez_ui.Offset(0,-1000));
+      for(var i=0;i<30;i++){
+        await tester.pump(const Duration(milliseconds:100));
+      }
+      expect(find.textContaining('进度 0/50'), findsNothing);
+      final key=Rediscovery.scopeKey(['bookmarks','public']);
+      expect((await library.rounds(key))[false]!.cursor, greaterThan(0));
+      await tester.tap(find.byTooltip('下一批'));
+      await _waitFor(tester,find.textContaining('进度 40/50'));
+      expect((await library.rounds(key))[false]!.cursor,40);
     });
     expect(tester.takeException(), isNull);
   });

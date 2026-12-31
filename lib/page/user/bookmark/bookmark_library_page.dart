@@ -23,6 +23,7 @@ import 'package:pixez/exts.dart';
 import 'package:pixez/lighting/lighting_store.dart';
 import 'package:pixez/main.dart';
 import 'package:pixez/models/illust.dart';
+import 'package:pixez/models/illust_persist.dart' show IllustPersistProvider;
 import 'package:pixez/network/api_client.dart';
 import 'package:pixez/page/picture/illust_store.dart';
 import 'package:pixez/page/user/users_page.dart';
@@ -35,6 +36,7 @@ import 'bookmark_library_store.dart';
 part 'folder_tools.dart';
 part 'backup_dialog.dart';
 part 'tag_matching.dart';
+part 'rediscovery_controls.dart';
 
 enum _LibraryAction {
   duplicates,
@@ -111,6 +113,12 @@ class _BookmarkLibraryPageState extends State<BookmarkLibraryPage> {
   bool _complete = false;
   bool _refreshPending = false;
   bool _shuffled = false;
+  LibraryRound? _round;
+  Future<void>? _savingRound;
+  bool _preparingRound = false;
+  final _anchors = <int, GlobalKey>{};
+  final _viewport = GlobalKey();
+  void _updateRound(VoidCallback update) => setState(update);
   ({int first, int last})? _shuffleRange;
   String? _message;
   String? _folder;
@@ -153,6 +161,7 @@ class _BookmarkLibraryPageState extends State<BookmarkLibraryPage> {
     if (!mounted || filters == null) return;
     _filters = filters;
     if (widget._searchAuthor != null) {
+      _round = null;
       _shuffled = false;
       await _runSearch();
     } else {
@@ -237,7 +246,9 @@ class _BookmarkLibraryPageState extends State<BookmarkLibraryPage> {
         ? _ids[_start]
         : null;
     final List<int> order;
-    if (range != null) {
+    if (shuffled && _round != null) {
+      order = _round!.remainingScope(ids);
+    } else if (range != null) {
       final available = ids.toSet();
       order = _ids.where(available.contains).toList();
     } else if (shuffled && _shuffled && keepPosition) {
@@ -251,13 +262,19 @@ class _BookmarkLibraryPageState extends State<BookmarkLibraryPage> {
       _indexed = indexed;
       _complete = cursor.complete;
       _refreshPending = refreshCursor.nextUrl != null;
-      _shuffled = shuffled;
-      _shuffleRange = range;
+      if (!shuffled || order.isEmpty) _round = null;
+      _shuffled = shuffled && order.isNotEmpty;
+      _shuffleRange = _shuffled ? range : null;
       _orderedIds = ids;
-      _ids = order;
+      _ids = _shuffled ? order : ids;
       _showPage(
-        currentId == null ? 0 : max(0, order.indexOf(currentId)),
+        currentId == null
+            ? 0
+            : order.contains(currentId)
+            ? order.indexOf(currentId)
+            : max(0, min(_start, order.length - 1)),
         force: forcePage,
+        checkpoint: false,
       );
     });
   }
@@ -289,6 +306,7 @@ class _BookmarkLibraryPageState extends State<BookmarkLibraryPage> {
       _message = null;
       _authors = [];
       _tagSuggestions = [];
+      _round = null;
       _shuffled = false;
       _orderedIds = [];
       _ids = [];
@@ -353,8 +371,18 @@ class _BookmarkLibraryPageState extends State<BookmarkLibraryPage> {
         _message = null;
         if (_shuffled && listEquals(_orderedIds, ids)) return;
         _orderedIds = ids;
-        _ids = _shuffled ? (ids.toList()..shuffle()) : ids;
-        _showPage(0);
+        _ids =
+            _round?.remainingScope(ids) ??
+            (_shuffled ? (ids.toList()..shuffle()) : ids);
+        if (_round != null && _ids.isEmpty) {
+          _round = null;
+          _shuffled = false;
+          _ids = ids;
+        }
+        _showPage(
+          _round == null ? 0 : max(0, min(_start, _ids.length - 1)),
+          checkpoint: false,
+        );
       });
       if (suggestTags &&
           query.isNotEmpty &&
@@ -454,13 +482,15 @@ class _BookmarkLibraryPageState extends State<BookmarkLibraryPage> {
     }
   }
 
-  void _showPage(int offset, {bool force = false}) {
+  void _showPage(int offset, {bool force = false, bool checkpoint = true}) {
     _start = offset;
+    if (checkpoint && _round != null) _checkpoint(offset);
     final visibleIds = _ids.sublist(
       offset,
       min(offset + _pageSize, _ids.length),
     );
     if (!force && listEquals(visibleIds, _visibleIds)) return;
+    _anchors.clear();
     _visibleIds = visibleIds;
     _visibleArtworks = _loadVisibleArtworks(visibleIds);
   }
@@ -478,7 +508,10 @@ class _BookmarkLibraryPageState extends State<BookmarkLibraryPage> {
       _shuffleRange = null;
       _tagSuggestions = [];
       _ids = _shuffled ? (_orderedIds.toList()..shuffle()) : _orderedIds;
-      _showPage(0);
+      _round = null;
+      if (_shuffled && widget._similarSource == null)
+        _trackRound(LibraryRound('完全随机', _ids));
+      _showPage(0, checkpoint: false);
     });
   }
 
@@ -566,7 +599,8 @@ class _BookmarkLibraryPageState extends State<BookmarkLibraryPage> {
       _shuffleRange = range;
       _ids = selected..shuffle();
       _selection.clear();
-      _showPage(0);
+      _trackRound(LibraryRound('范围打乱 · ${range.first}–${range.last}', _ids));
+      _showPage(0, checkpoint: false);
     });
   }
 
@@ -1508,6 +1542,7 @@ class _BookmarkLibraryPageState extends State<BookmarkLibraryPage> {
     if (!mounted) return;
     _message = null;
     _sort = mode;
+    _round = null;
     _folder = folderId;
     _folderName = folderId == unfiledFolder
         ? '未分类收藏'
@@ -1794,6 +1829,7 @@ class _BookmarkLibraryPageState extends State<BookmarkLibraryPage> {
                     onPressed: () {
                       _filters = SearchFilters();
                       if (author != null) {
+                        _round = null;
                         _shuffled = false;
                         unawaited(_runSearch());
                       } else {
@@ -2377,7 +2413,7 @@ class _BookmarkLibraryPageState extends State<BookmarkLibraryPage> {
 
   Widget _buildArtworks() {
     return FutureBuilder<List<IllustStore>>(
-      key: ValueKey((_shuffleRange, widget._searchOnly && _shuffled)),
+      key: ValueKey((_shuffleRange, widget._searchOnly && _shuffled, _round)),
       future: _visibleArtworks,
       builder: (context, snapshot) {
         if (snapshot.hasError) return const Center(child: Text('读取本地索引失败'));
@@ -2444,56 +2480,79 @@ class _BookmarkLibraryPageState extends State<BookmarkLibraryPage> {
                     .floor(),
               )
             : max(1, fixedColumns);
-        return EasyRefresh.builder(
-          header: PixezDefault.header(context),
-          onRefresh: widget._searchOnly ? _runSearch : _syncLatest,
-          childBuilder: (context, physics) => WaterfallFlow.builder(
-            key: ValueKey((_folder, _start, _shuffled)),
-            physics: VerticalSpeed(
-              parent: AlwaysScrollableScrollPhysics(parent: physics),
-            ),
-            padding: const EdgeInsets.all(5),
-            gridDelegate: SliverWaterfallFlowDelegateWithFixedCrossAxisCount(
-              crossAxisCount: columns,
-            ),
-            itemCount: artworks.length,
-            itemBuilder: (context, index) {
-              final artwork = artworks[index];
-              final id = artwork.illusts!.id;
-              final card = IllustCard(
-                key: ValueKey(id),
-                store: artwork,
-                iStores: artworks,
-                lightingStore: _lighting,
-                onOpen:
-                    widget._searchOnly &&
+        final round = _round;
+        return NotificationListener<ScrollEndNotification>(
+          key: _viewport,
+          onNotification: (notification) {
+            if (round != null &&
+                notification.depth == 0 &&
+                notification.metrics.axis == Axis.vertical &&
+                !_selecting) {
+              _scrollCheckpoint(round);
+            }
+            return false;
+          },
+          child: EasyRefresh.builder(
+            header: PixezDefault.header(context),
+            onRefresh: widget._searchOnly ? _runSearch : _syncLatest,
+            childBuilder: (context, physics) => WaterfallFlow.builder(
+              key: ValueKey((_folder, _start, _shuffled)),
+              physics: VerticalSpeed(
+                parent: AlwaysScrollableScrollPhysics(parent: physics),
+              ),
+              padding: const EdgeInsets.all(5),
+              gridDelegate: SliverWaterfallFlowDelegateWithFixedCrossAxisCount(
+                crossAxisCount: columns,
+              ),
+              itemCount: artworks.length,
+              itemBuilder: (context, index) {
+                final artwork = artworks[index];
+                final id = artwork.illusts!.id;
+                final card = IllustCard(
+                  key: ValueKey(id),
+                  store: artwork,
+                  iStores: artworks,
+                  lightingStore: _lighting,
+                  onOpen: () {
+                    if (widget._searchOnly &&
                         widget._similarSource == null &&
-                        widget._searchAuthor == null
-                    ? () => unawaited(_rememberSearch())
-                    : null,
-                onLongPress: () => _chooseFolder(addIds: [id]),
-              );
-              if (!_selecting) return card;
-              return Stack(
-                children: [
-                  card,
-                  Positioned.fill(
-                    child: GestureDetector(
-                      behavior: HitTestBehavior.opaque,
-                      onTap: () => _toggleSelection(id),
+                        widget._searchAuthor == null)
+                      unawaited(_rememberSearch());
+                    if (round != null) _openedInRound(round, id);
+                  },
+                  onArtworkChanged: round == null
+                      ? null
+                      : (work) => _openedInRound(round, work),
+                  onLongPress: () => _chooseFolder(addIds: [id]),
+                );
+                if (!_selecting)
+                  return round == null
+                      ? card
+                      : KeyedSubtree(
+                          key: _anchors.putIfAbsent(id, () => GlobalKey()),
+                          child: card,
+                        );
+                return Stack(
+                  children: [
+                    card,
+                    Positioned.fill(
+                      child: GestureDetector(
+                        behavior: HitTestBehavior.opaque,
+                        onTap: () => _toggleSelection(id),
+                      ),
                     ),
-                  ),
-                  Positioned(
-                    top: 6,
-                    left: 6,
-                    child: Checkbox(
-                      value: _selection.contains(id),
-                      onChanged: (_) => _toggleSelection(id),
+                    Positioned(
+                      top: 6,
+                      left: 6,
+                      child: Checkbox(
+                        value: _selection.contains(id),
+                        onChanged: (_) => _toggleSelection(id),
+                      ),
                     ),
-                  ),
-                ],
-              );
-            },
+                  ],
+                );
+              },
+            ),
           ),
         );
       },
@@ -2513,8 +2572,17 @@ class _BookmarkLibraryPageState extends State<BookmarkLibraryPage> {
       child: Column(
         mainAxisSize: MainAxisSize.min,
         children: [
+          if (_round case final round?)
+            Text(
+              '${round.label} · 进度 ${round.cursor}/${round.ids.length}（${(round.cursor * 100 / round.ids.length).floor()}%）',
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: theme.textTheme.bodySmall,
+            ),
           LinearProgressIndicator(
-            value: end / _ids.length,
+            value: _round == null
+                ? end / _ids.length
+                : _round!.cursor / _round!.ids.length,
             minHeight: 2,
             backgroundColor: theme.colorScheme.surfaceContainerHighest,
           ),
@@ -2557,6 +2625,11 @@ class _BookmarkLibraryPageState extends State<BookmarkLibraryPage> {
                     : () => setState(() => _showPage(end)),
                 icon: const Icon(Icons.chevron_right),
               ),
+              if (widget._similarSource == null && !_selecting)
+                TextButton(
+                  onPressed: _preparingRound ? null : _rediscover,
+                  child: Text(_preparingRound ? '准备中…' : '重温'),
+                ),
             ],
           ),
         ],

@@ -184,6 +184,21 @@ create table $tableIllustPersist (
     );
   }
 
+  Future<Map<int, int>> lastReadTimes(
+    int viewer, {
+    required bool includeLegacy,
+  }) async {
+    final rows = await db.rawQuery(
+      '''SELECT illust_id, MAX(time) AS last_read FROM $tableIllustPersist
+         WHERE viewer_id = ? ${includeLegacy ? 'OR viewer_id IS NULL' : ''}
+         GROUP BY illust_id''',
+      [viewer],
+    );
+    return {
+      for (final row in rows) row['illust_id'] as int: row['last_read'] as int,
+    };
+  }
+
   Future<Set<int>> viewedIds(int viewer, {required bool includeLegacy}) async {
     final rows = await db.query(
       tableIllustPersist,

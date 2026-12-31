@@ -43,6 +43,7 @@ class IllustCard extends StatefulWidget {
   final LightingStore lightingStore;
   final VoidCallback? onLongPress;
   final VoidCallback? onOpen;
+  final ValueChanged<int>? onArtworkChanged;
   final ValueChanged<VoidCallback>? feedback;
 
   IllustCard({
@@ -53,6 +54,7 @@ class IllustCard extends StatefulWidget {
     this.needToBan = false,
     this.onLongPress,
     this.onOpen,
+    this.onArtworkChanged,
     this.feedback,
   });
 
@@ -161,6 +163,7 @@ class _IllustCardState extends State<IllustCard> {
       MaterialPageRoute(
         builder: (_) {
           return PictureListPage(
+            onArtworkChanged: widget.onArtworkChanged,
             iStores: iStores!,
             store: store,
             lightingStore: _lightingStore,
@@ -347,6 +350,7 @@ class _IllustCardState extends State<IllustCard> {
         builder: (_) {
           if (iStores != null) {
             return PictureListPage(
+              onArtworkChanged: widget.onArtworkChanged,
               heroString: heroTag,
               store: store,
               lightingStore: _lightingStore,

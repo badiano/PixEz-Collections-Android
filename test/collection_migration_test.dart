@@ -1,5 +1,6 @@
 import 'dart:convert';
 import 'dart:io';
+
 import 'package:flutter_test/flutter_test.dart' hide Tags;
 import 'package:pixez/models/illust.dart';
 import 'package:pixez/page/search/tag_query.dart';
@@ -63,6 +64,14 @@ void main() {
     expect(ids.take(4), [1, 2, 3, 6]);
     expect(await store.folderArtworkIds('a'), [100, 2]);
     expect((await store.recommendationRows()).length, 10000);
+    final range = List.generate(10000, (index) => index + 1);
+    final round = await store.makeRound(range, ShuffleStyle.topics);
+    expect(round.ids.toSet(), hasLength(10000));
+    await store.saveRound('migration', round);
+    await store.saveCursor(round.savedId!, 300);
+    final resumed = (await store.rounds('migration'))[false]!;
+    expect(resumed.ids[resumed.cursor], round.ids[300]);
+    expect(await store.folderArtworkIds('a'), [100, 2]);
   }, timeout: const Timeout(Duration(minutes: 2)));
 }
 
