@@ -1,5 +1,6 @@
 import 'dart:math';
 import 'dart:convert';
+
 import 'package:flutter/foundation.dart' show compute;
 import 'package:pixez/er/prefer.dart';
 
@@ -12,6 +13,8 @@ import 'package:pixez/models/illust_persist.dart';
 import 'package:pixez/models/recommend.dart';
 import 'package:pixez/network/api_client.dart';
 import 'package:pixez/page/user/bookmark/bookmark_library_store.dart';
+
+part 'feed_tuning.dart';
 
 typedef InterestSample = ({int id, int author, List<String> tags});
 
@@ -46,6 +49,29 @@ class FeedMemory {
     liked.addAll((data['liked'] as List? ?? []).cast<String>());
     mutedTags.addAll((data['mutedTags'] as List? ?? []).cast<String>());
     useRecent = data['useRecent'] != false;
+    final percent = data['exploration'];
+    if (percent is int && percent >= 0 && percent <= 50 && percent % 5 == 0) {
+      exploration = percent;
+    }
+    if (data['temporary'] case final List entries) {
+      for (final entry in entries) {
+        if (entry case {
+          'label': final String label,
+          'more': final bool more,
+          'until': final int until,
+        }) {
+          if (tagKey(label).isNotEmpty &&
+              until > 0 &&
+              until < 8640000000000000) {
+            temporary[tagKey(label)] = TopicAdjustment(
+              label,
+              more,
+              DateTime.fromMillisecondsSinceEpoch(until),
+            );
+          }
+        }
+      }
+    }
     fresh = data['fresh'] == true;
     style =
         FeedStyle.values.where((e) => e.name == data['style']).firstOrNull ??
@@ -81,12 +107,26 @@ class FeedMemory {
   }
 
   FeedStyle style = FeedStyle.balanced;
+  int? exploration;
+  String get styleLabel =>
+      exploration == null ? style.label : '探索 $exploration%';
+  final temporary = <String, TopicAdjustment>{};
+
+  // One-based positions keep the ratio stable across page boundaries.
+  bool exploreAt(int position) {
+    final percent = exploration;
+    if (percent == null) return position % style.interval == 0;
+    return position * percent ~/ 100 > (position - 1) * percent ~/ 100;
+  }
+
   bool fresh = false;
   bool useRecent = true;
   final mutedTags = <String>{};
   final liked = <String>{};
-  void prune() {
-    final cutoff = DateTime.now()
+  void prune({DateTime? now}) {
+    final current = now ?? DateTime.now();
+    temporary.removeWhere((_, item) => !item.until.isAfter(current));
+    final cutoff = current
         .subtract(const Duration(days: 7))
         .millisecondsSinceEpoch;
     seen.removeWhere((_, time) => time < cutoff);
@@ -125,6 +165,15 @@ class FeedMemory {
       'fresh': fresh,
       'useRecent': useRecent,
       'style': style.name,
+      if (exploration != null) 'exploration': exploration,
+      'temporary': [
+        for (final item in temporary.values)
+          {
+            'label': item.label,
+            'more': item.more,
+            'until': item.until.millisecondsSinceEpoch,
+          },
+      ],
     }),
   );
   Future<void> reset() {
@@ -135,6 +184,7 @@ class FeedMemory {
     less.clear();
     liked.clear();
     mutedTags.clear();
+    temporary.clear();
     return save();
   }
 }
@@ -225,6 +275,11 @@ class HomeInterests {
   }
 
   String reason(Illusts work) {
+    final adjustment = _applied[work.id];
+    if (adjustment != null) {
+      if (!adjustment.more) return '加载时已降低「${adjustment.label}」的排序，仍可能出现';
+      return '加载时符合临时兴趣「${adjustment.label}」';
+    }
     if (topics.matches(work, TagLexicon(history?.links ?? links)))
       return '符合你的推荐标签';
     if (_liked(work)) return '符合你选择多推荐的标签';
@@ -240,7 +295,7 @@ class HomeInterests {
       if (_tagScore(concept(tag.name)) > 0)
         return '与你收藏或看过的作品有共同标签「${tag.name}」';
     }
-    return '探索推荐 · 尝试不同题材';
+    return '来自本轮候选，未匹配到明确的兴趣标签';
   }
 
   static const _generic = {
@@ -363,6 +418,7 @@ class HomeInterests {
 
   final _tail = <({int author, Set<String> labels})>[];
   final _discovered = <int>{};
+  final _applied = <int, TopicAdjustment>{};
 
   // Prefer underexposed work with a credible save rate. Smooth small samples,
   // and give no popularity bonus when Pixiv has not supplied counters.
@@ -381,12 +437,32 @@ class HomeInterests {
     Set<int> shown,
     int limit, {
     List<Illusts>? reserve,
+    DateTime? now,
   }) {
     if (shown.isEmpty) {
       _tail.clear();
       _discovered.clear();
+      _applied.clear();
     }
-    final interval = memory?.style.interval ?? FeedStyle.balanced.interval;
+    final prefs = memory;
+    final current = now ?? DateTime.now();
+    final active = <String, TopicAdjustment>{
+      if (prefs != null)
+        for (final item in prefs.temporary.values)
+          if (item.until.isAfter(current)) concept(item.label): item,
+    };
+    TopicAdjustment? adjustment(Illusts work) {
+      if (active.isEmpty) return null;
+      TopicAdjustment? boost;
+      for (final key in _workKeys(work)) {
+        final item = active[key];
+        if (item == null) continue;
+        if (!item.more) return item;
+        if (prefs?.less.contains(work.user.id) != true) boost = item;
+      }
+      return boost;
+    }
+
     final unique = <int>{};
     final pool = [
       for (final work in candidates)
@@ -397,6 +473,7 @@ class HomeInterests {
             _allowed(work))
           (
             work: work,
+            adjustment: adjustment(work),
             score: _score(work) + _trend(work),
             discovery: _discoveryScore(work),
             repeat:
@@ -412,7 +489,10 @@ class HomeInterests {
     while (pool.isNotEmpty && result.length < limit) {
       var best = 0;
       var high = double.negativeInfinity;
-      final explore = (shown.length + result.length + 1) % interval == 0;
+      final position = shown.length + result.length + 1;
+      final explore =
+          prefs?.exploreAt(position) ??
+          position % FeedStyle.balanced.interval == 0;
       final lastAuthor = _tail.lastOrNull?.author;
       final alternative = pool.any(
         (item) =>
@@ -436,7 +516,8 @@ class HomeInterests {
         final score =
             (explore
                 ? item.discovery + min(1.0, max(0.0, item.score) * .07)
-                : item.score) -
+                : item.score) +
+            (item.adjustment?.weight(explore) ?? 0) -
             (memory?.seen.containsKey(item.work.id) == true ? 24 : 0) -
             (memory?.less.contains(author) == true ? 18 : 0) -
             overlap -
@@ -452,6 +533,9 @@ class HomeInterests {
       if (_tail.length > 3) _tail.removeAt(0);
       if (explore) _discovered.add(pick.work.id);
       final work = pick.work;
+      if (pick.adjustment case final applied?) {
+        if (!applied.more || !explore) _applied[work.id] = applied;
+      }
       counts[work.user.id] = (counts[work.user.id] ?? 0) + 1;
       result.add(work);
     }
@@ -461,14 +545,17 @@ class HomeInterests {
       pool.removeWhere(
         (item) =>
             item.repeat ||
+            item.adjustment?.more == false ||
             previous.contains(item.work.id) ||
             memory?.less.contains(item.work.user.id) == true,
       );
-      pool.sort(
-        (a, b) => b.score.compareTo(a.score) != 0
-            ? b.score.compareTo(a.score)
-            : b.discovery.compareTo(a.discovery),
-      );
+      pool.sort((a, b) {
+        final left = a.score + (a.adjustment?.weight(false) ?? 0);
+        final right = b.score + (b.adjustment?.weight(false) ?? 0);
+        return left != right
+            ? right.compareTo(left)
+            : b.discovery.compareTo(a.discovery);
+      });
       reserve
         ..clear()
         ..addAll(pool.take(24).map((item) => item.work));
@@ -478,7 +565,10 @@ class HomeInterests {
 }
 
 class HomeRecommendations {
-  HomeRecommendations(this.viewer, this.topics) : memory = FeedMemory(viewer);
+  HomeRecommendations(this.viewer, this.topics, {FeedComparison? comparison})
+    : memory = FeedMemory(viewer),
+      comparison = comparison ?? FeedComparison();
+  final FeedComparison comparison;
   final FeedMemory memory;
   String reason(Illusts work) => _profile.reason(work);
   String concept(String name) => _profile.concept(name);
@@ -681,12 +771,15 @@ class HomeRecommendations {
               !work.hateByUser(),
         )
         .toList();
+    memory.prune();
     final result = _profile.rank(
       candidates,
       _shown,
       max(24, original.length),
       reserve: _reserve,
     );
+    if (first) comparison.start();
+    comparison.record(result, _profile, memory.seen);
     _shown.addAll(result.map((work) => work.id));
     memory.remember(result.map((work) => work.id));
     try {

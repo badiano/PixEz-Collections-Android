@@ -1,16 +1,21 @@
 import 'package:material_ui/material_ui.dart';
 import 'package:pixez/page/hello/recom/home_recommendations.dart';
+import 'package:pixez/page/search/tag_query.dart' show tagKey;
+
+part 'feed_tuning_controls.dart';
 
 class FeedPreferences extends StatefulWidget {
   const FeedPreferences({
     super.key,
     required this.memory,
     required this.resolve,
+    this.comparison,
     this.tags = const [],
     this.bookmarkTopics = const [],
     this.viewedTopics = const [],
   });
   final FeedMemory memory;
+  final FeedComparison? comparison;
   final String Function(String) resolve;
   final List<String> tags, bookmarkTopics, viewedTopics;
   @override
@@ -19,8 +24,36 @@ class FeedPreferences extends StatefulWidget {
 
 class _FeedPreferencesState extends State<FeedPreferences> {
   late FeedStyle style = widget.memory.style;
+  late int? exploration = widget.memory.exploration;
+  late final temporary = <String, TopicAdjustment>{
+    for (final item in widget.memory.temporary.values)
+      if (item.until.isAfter(DateTime.now())) widget.resolve(item.label): item,
+  };
+
+  Future<void> _adjust([String? label]) async {
+    final existing = label == null ? null : temporary[widget.resolve(label)];
+    final item = await showDialog<TopicAdjustment>(
+      context: context,
+      builder: (_) => _AdjustmentDialog(
+        label: label,
+        initialMore: existing?.more ?? true,
+        blocked: (text) => muted.contains(widget.resolve(text)),
+      ),
+    );
+    if (!mounted || item == null) return;
+    setState(() {
+      final key = widget.resolve(item.label);
+      if (item.until.isAfter(DateTime.now())) {
+        temporary[key] = item;
+      } else {
+        temporary.remove(key);
+      }
+    });
+  }
+
   late bool useRecent = widget.memory.useRecent;
   late bool fresh = widget.memory.fresh;
+  bool _changedLongTerm = false;
   late final likes = widget.memory.liked.map(widget.resolve).toSet();
   late final muted = widget.memory.mutedTags.map(widget.resolve).toSet();
   late final labels = <String, String>{
@@ -34,6 +67,16 @@ class _FeedPreferencesState extends State<FeedPreferences> {
   Widget _tagRow(String key, String label) => ListTile(
     contentPadding: EdgeInsets.zero,
     title: Text(label),
+    subtitle: temporary[key] == null
+        ? null
+        : Text(_adjustmentText(temporary[key]!)),
+    leading: IconButton(
+      tooltip: '临时调整「$label」',
+      onPressed: () => _adjust(label),
+      icon: Icon(
+        temporary.containsKey(key) ? Icons.timer : Icons.timer_outlined,
+      ),
+    ),
     trailing: DropdownButton<String>(
       value: muted.contains(key)
           ? '不推荐'
@@ -45,6 +88,7 @@ class _FeedPreferencesState extends State<FeedPreferences> {
           DropdownMenuItem(value: choice, child: Text(choice)),
       ],
       onChanged: (v) => setState(() {
+        _changedLongTerm = true;
         likes.remove(key);
         muted.remove(key);
         if (v == '多推荐') likes.add(key);
@@ -174,14 +218,24 @@ class _FeedPreferencesState extends State<FeedPreferences> {
     restoreWorks.forEach(memory.restoreWork);
     restoreAuthors.forEach(memory.restoreAuthor);
     memory.style = style;
+    memory.exploration = exploration;
+    memory.temporary
+      ..clear()
+      ..addEntries(
+        temporary.values
+            .where((item) => item.until.isAfter(DateTime.now()))
+            .map((item) => MapEntry(tagKey(item.label), item)),
+      );
     memory.useRecent = useRecent;
     memory.fresh = fresh;
-    memory.liked
-      ..clear()
-      ..addAll(likes.difference(muted));
-    memory.mutedTags
-      ..clear()
-      ..addAll(muted);
+    if (_changedLongTerm) {
+      memory.liked
+        ..clear()
+        ..addAll(likes.difference(muted));
+      memory.mutedTags
+        ..clear()
+        ..addAll(muted);
+    }
     Navigator.pop(context, true);
   }
 
@@ -214,13 +268,38 @@ class _FeedPreferencesState extends State<FeedPreferences> {
                           ChoiceChip(
                             showCheckmark: false,
                             label: Text(mode.label),
-                            selected: style == mode,
-                            onSelected: (_) => setState(() => style = mode),
+                            selected: exploration == null && style == mode,
+                            onSelected: (_) => setState(() {
+                              style = mode;
+                              exploration = null;
+                            }),
                           ),
+                        ChoiceChip(
+                          showCheckmark: false,
+                          label: const Text('自定义'),
+                          selected: exploration != null,
+                          onSelected: (_) => setState(
+                            () => exploration = exploration == null
+                                ? (20 / style.interval).round() * 5
+                                : null,
+                          ),
+                        ),
                       ],
                     ),
+                    if (exploration != null)
+                      Slider(
+                        value: exploration!.toDouble(),
+                        min: 0,
+                        max: 50,
+                        divisions: 10,
+                        label: '$exploration%',
+                        onChanged: (v) =>
+                            setState(() => exploration = v.round()),
+                      ),
                     Text(
-                      '每 ${style.interval} 个位置留 1 个探索不同题材，优先发现曝光较少、收藏比例较高的作品。',
+                      exploration == null
+                          ? '每 ${style.interval} 个位置留 1 个探索不同题材，优先发现曝光较少、收藏比例较高的作品。'
+                          : '探索位 $exploration% · 优先曝光较少、收藏比例较高的候选。选回预设即可恢复。',
                       style: theme.textTheme.bodySmall,
                     ),
                     SwitchListTile.adaptive(
@@ -231,6 +310,28 @@ class _FeedPreferencesState extends State<FeedPreferences> {
                       onChanged: (v) => setState(() => fresh = v),
                     ),
                     const Divider(),
+                    ListTile(
+                      contentPadding: EdgeInsets.zero,
+                      title: const Text('临时偏好'),
+                      subtitle: const Text('到期恢复原排序，只影响本机首页后续加载的作品。'),
+                      trailing: const Icon(Icons.add_circle_outline),
+                      onTap: () => _adjust(),
+                    ),
+                    for (final entry in temporary.entries)
+                      ListTile(
+                        contentPadding: EdgeInsets.zero,
+                        title: Text(entry.value.label),
+                        subtitle: Text(_adjustmentText(entry.value)),
+                        onTap: () => _adjust(entry.value.label),
+                        trailing: IconButton(
+                          tooltip: '取消临时偏好',
+                          icon: const Icon(Icons.close),
+                          onPressed: () =>
+                              setState(() => temporary.remove(entry.key)),
+                        ),
+                      ),
+                    if (widget.comparison case final comparison?)
+                      _ComparisonPanel(comparison),
                     if (widget.memory.hidden.isNotEmpty ||
                         widget.memory.less.isNotEmpty) ...[
                       Text('推荐反馈', style: theme.textTheme.titleMedium),
@@ -261,7 +362,7 @@ class _FeedPreferencesState extends State<FeedPreferences> {
                   ],
                   if (entries.isNotEmpty)
                     Text(
-                      '只影响个性化推荐，已识别的同义标签一起生效。',
+                      '点时钟可临时多看或少看，右侧设置长期偏好。已识别的同义标签一起生效，不推荐优先。',
                       style: theme.textTheme.bodySmall,
                     ),
                   for (final item in entries) _tagRow(item.key, item.value),

@@ -566,6 +566,217 @@ void main() {
     },
   );
 
+  test(
+    'temporary topics expire and never change search or bookmark affinity',
+    () {
+      final now = DateTime(2030);
+      final until = now.add(const Duration(hours: 1));
+      final memory = FeedMemory(3701);
+      final profile = HomeInterests()..memory = memory;
+      final sky = _artwork(1)
+        ..isBookmarked = false
+        ..tags = [Tags(name: '天空')];
+      final band = _artwork(2)
+        ..isBookmarked = false
+        ..user.id = 2
+        ..tags = [Tags(name: 'ガルクラ')];
+      final works = [sky, band];
+      final affinity = profile.searchAffinity(band);
+      memory.temporary['band'] = TopicAdjustment('GBC', true, until);
+      expect(profile.rank(works, {}, 1, now: now), [band]);
+      expect(profile.reason(band), contains('临时兴趣'));
+      expect(profile.searchAffinity(band), affinity);
+      expect(profile.rank(works, {}, 1, now: until), [sky]);
+      memory.liked.add(tagKey('GBC'));
+      memory.temporary['band'] = TopicAdjustment('GBC', false, until);
+      expect(profile.rank(works, {}, 2, now: now), [sky, band]);
+      expect(profile.reason(band), contains('已降低'));
+      expect(profile.rank(works, {}, 1, now: until), [band]);
+      expect(memory.liked, {tagKey('GBC')});
+      expect(profile.bookmarkTopics, isEmpty);
+    },
+  );
+
+  test('temporary boosts respect cooldowns, hidden works, muted tags and freshness', () {
+    final until = DateTime.now().add(const Duration(days: 1));
+    final memory = FeedMemory(3702)
+      ..fresh = true
+      ..exploration = 50
+      ..remember([1])
+      ..hidden.add(2)
+      ..mutedTags.add('屏蔽');
+    memory.temporary['night'] = TopicAdjustment('夜景', true, until);
+    memory.temporary['rain'] = TopicAdjustment('雨', false, until);
+    final profile = HomeInterests()..memory = memory;
+    final works = [
+      for (var i = 1; i <= 6; i++)
+        _artwork(i)
+          ..isBookmarked = i == 4
+          ..user.id = i
+          ..tags = [
+            if (i != 6) Tags(name: '夜', translatedName: '夜景'),
+            if (i == 3) Tags(name: '屏蔽'),
+            if (i == 5) Tags(name: '雨'),
+          ],
+    ];
+    expect(profile.rank(works, {}, 6).map((w) => w.id), [6, 5]);
+    expect(profile.rank(works, {9}, 1).single.id, 6);
+    final reserve = <Illusts>[];
+    profile.rank(works, {}, 1, reserve: reserve);
+    expect(reserve, isEmpty);
+  });
+
+  test(
+    'exploration budget crosses pages and comparison counts actual card saves',
+    () {
+      final memory = FeedMemory(3703)..exploration = 25;
+      final profile = HomeInterests()..memory = memory;
+      final comparison = FeedComparison();
+      final works = [
+        for (var i = 0; i < 8; i++)
+          _artwork(i + 1)
+            ..isBookmarked = false
+            ..tags = [Tags(name: i.isEven ? 'GBC' : 'ガルクラ'), Tags(name: '漫画')],
+      ];
+      final first = profile.rank(works, {}, 3);
+      comparison.record(first, profile, {1: 100});
+      final next = profile.rank(works, first.map((w) => w.id).toSet(), 5);
+      comparison.record(next, profile, {});
+      expect(comparison.current, (
+        count: 8,
+        adjacent: 7,
+        repeats: 1,
+        topics: 1,
+        saves: 0,
+        exploration: 2,
+      ));
+      first.first.isBookmarked = true;
+      expect(comparison.current.saves, 1);
+      first.first.isBookmarked = false;
+      expect(comparison.current.saves, 0);
+      comparison.start();
+      expect(comparison.previous!.count, 8);
+      expect(comparison.current.count, 0);
+      comparison.record(
+        [for (var i = 0; i < 120; i++) _artwork(i)],
+        profile,
+        {},
+      );
+      expect(comparison.current.count, 100);
+      comparison.start(reset: true);
+      expect(comparison.previous, isNull);
+      for (var percent = 0; percent <= 50; percent += 5) {
+        memory.exploration = percent;
+        expect([
+          for (var i = 1; i <= 100; i++)
+            if (memory.exploreAt(i)) i,
+        ], hasLength(percent));
+      }
+    },
+  );
+
+  test('v36 feedback upgrades in place and temporary settings stay private to the account', () async {
+    await Prefer.init();
+    await Prefer.setString(
+      'feed_memory_3704',
+      jsonEncode({
+        'hidden': [83],
+        'liked': ['海'],
+        'style': 'focus',
+        'useRecent': false,
+      }),
+    );
+    final memory = FeedMemory(3704);
+    expect(memory.exploration, isNull);
+    expect(memory.exploreAt(12), isTrue);
+    expect(memory.temporary, isEmpty);
+    memory.exploration = 0;
+    final now = DateTime.now();
+    memory.temporary['海'] = TopicAdjustment(
+      '海',
+      false,
+      now.add(const Duration(days: 1)),
+    );
+    memory.temporary['星'] = TopicAdjustment(
+      '星',
+      true,
+      now.subtract(const Duration(days: 1)),
+    );
+    await memory.save();
+    final restored = FeedMemory(3704);
+    expect(restored.temporary.keys, ['海']);
+    expect(restored.temporary['海']!.more, isFalse);
+    expect(restored.exploration, 0);
+    expect(restored.styleLabel, '探索 0%');
+    expect(restored.hidden, {83});
+    expect(restored.liked, {'海'});
+    expect(restored.useRecent, isFalse);
+    expect(FeedMemory(3705).temporary, isEmpty);
+    await restored.reset();
+    expect(FeedMemory(3704).temporary, isEmpty);
+    expect(FeedMemory(3704).exploration, 0);
+  });
+
+  testWidgets(
+    'temporary preference editor stages, cancels, applies and removes',
+    (tester) async {
+      final memory = FeedMemory(3706);
+      await tester.pumpWidget(
+        _navigationApp(
+          pixez_ui.Scaffold(
+            body: pixez_ui.Builder(
+              builder: (context) => pixez_ui.TextButton(
+                onPressed: () => pixez_ui.showModalBottomSheet<bool>(
+                  context: context,
+                  isScrollControlled: true,
+                  builder: (_) => FeedPreferences(
+                    memory: memory,
+                    resolve: tagKey,
+                    comparison: FeedComparison(),
+                  ),
+                ),
+                child: const pixez_ui.Text('open'),
+              ),
+            ),
+          ),
+        ),
+      );
+      Future<void> tap(String text) async {
+        await tester.ensureVisible(find.text(text));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text(text));
+        await tester.pumpAndSettle();
+      }
+
+      for (final cancel in [true, false]) {
+        await tap('open');
+        await tap('自定义');
+        await tap('临时偏好');
+        await tester.enterText(find.byType(pixez_ui.TextField), 'GBC');
+        await tester.pumpAndSettle();
+        await tap('少看');
+        await tap('7 天');
+        await tap('确定');
+        expect(memory.temporary, isEmpty);
+        await tap(cancel ? '取消' : '应用并刷新');
+        expect(memory.temporary.isEmpty, cancel);
+        expect(memory.exploration == null, cancel);
+      }
+      expect(memory.temporary[tagKey('ガルクラ')]!.more, isFalse);
+      await tap('open');
+      await tap('均衡');
+      await tester.ensureVisible(find.byTooltip('取消临时偏好'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byTooltip('取消临时偏好'));
+      await tester.pumpAndSettle();
+      await tap('推荐对比');
+      expect(find.text('卡片已收藏'), findsOneWidget);
+      await tap('应用并刷新');
+      expect(memory.temporary, isEmpty);
+      expect(memory.exploration, isNull);
+    },
+  );
+
   test('discovery interval changes ranking without duplicating candidates', () {
     final memory = FeedMemory(838);
     final profile = HomeInterests(topics: TagQuery.parse('GBC'))

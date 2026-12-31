@@ -75,6 +75,7 @@ class _HomeFeedState extends State<_HomeFeed>
   int _feedGeneration = 0;
 
   HomeRecommendations? _personalSource;
+  final _comparison = FeedComparison();
 
   Future<void> _preferences([Illusts? work]) async {
     final source = _personalSource;
@@ -86,6 +87,7 @@ class _HomeFeedState extends State<_HomeFeed>
       useSafeArea: true,
       builder: (_) => FeedPreferences(
         memory: source.memory,
+        comparison: _comparison,
         bookmarkTopics: source.bookmarkTopics,
         viewedTopics: source.viewedTopics,
         resolve: source.concept,
@@ -105,9 +107,8 @@ class _HomeFeedState extends State<_HomeFeed>
         ),
       );
       setState(() {});
-      ScaffoldMessenger.of(
-        context,
-      ).showSnackBar(const SnackBar(content: Text('已保存，后续推荐使用新偏好')));
+      ScaffoldMessenger.of(context)
+          .showSnackBar(const SnackBar(content: Text('已保存，后续推荐使用新偏好')));
     }
   }
 
@@ -152,7 +153,7 @@ class _HomeFeedState extends State<_HomeFeed>
             ListTile(
               leading: const Icon(Icons.restart_alt),
               title: const Text('重置推荐记录与反馈'),
-              subtitle: const Text('保留收藏、浏览历史和推荐标签'),
+              subtitle: const Text('清除临时偏好和推荐对比，保留收藏、浏览历史、推荐标签和探索比例'),
               onTap: () => Navigator.pop(ctx, 'reset'),
             ),
           ],
@@ -185,7 +186,8 @@ class _HomeFeedState extends State<_HomeFeed>
           ],
         ),
       );
-      if (ok != true || !mounted) return;
+      if (ok != true || !mounted || source != _personalSource) return;
+      _comparison.start(reset: true);
       await memory.reset();
     } else {
       final hide = action == 'hide';
@@ -244,15 +246,14 @@ class _HomeFeedState extends State<_HomeFeed>
       return;
     }
     if (mounted)
-      ScaffoldMessenger.of(
-        context,
-      ).showSnackBar(const SnackBar(content: Text('已重置推荐记录与反馈')));
+      ScaffoldMessenger.of(context)
+          .showSnackBar(const SnackBar(content: Text('已重置推荐记录与反馈')));
   }
 
   ApiForceSource _source() {
     final viewer = widget.viewer;
     final recommendations = _personal && viewer != null
-        ? HomeRecommendations(viewer, _topics)
+        ? HomeRecommendations(viewer, _topics, comparison: _comparison)
         : null;
     _personalSource = recommendations;
     return ApiForceSource(
@@ -436,7 +437,7 @@ class _HomeFeedState extends State<_HomeFeed>
                           size: 18,
                         ),
                         label: Text(
-                          '偏好 · ${_personalSource!.memory.style.label}',
+                          '偏好 · ${_personalSource!.memory.styleLabel}',
                         ),
                         onPressed: () => _preferences(),
                       ),
