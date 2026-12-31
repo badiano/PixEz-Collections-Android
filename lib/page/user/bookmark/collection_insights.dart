@@ -53,54 +53,65 @@ extension CollectionAnalysis on BookmarkLibraryStore {
   }) async {
     final db = await BookmarkLibraryStore._database;
     await _ensureSearchColumns(db);
+    final data = await db.transaction(
+      (txn) =>
+          _collectionData(txn, visibility, views: views, days: days, now: now),
+    );
+    return compute(_summarizeCollection, data);
+  }
+
+  Future<_CollectionData> _collectionData(
+    Transaction txn,
+    BookmarkVisibility? visibility, {
+    Map<int, int>? views,
+    int days = 30,
+    DateTime? now,
+    bool memberships = false,
+  }) async {
     final scopes = visibility == null
         ? BookmarkVisibility.values
         : [visibility];
-    final data = await db.transaction((txn) async {
-      final incomplete = <String>[];
-      for (final scope in scopes) {
-        final cursor = await _cursorRow(txn, scope);
-        if (cursor == null || cursor['next_url'] != null)
-          incomplete.add(scope.name);
-      }
-      final rows = await txn.rawQuery(
-        '''SELECT artwork_id,visibility,author_id,author_name,tag_labels,tag_pairs
+    final incomplete = <String>[];
+    for (final scope in scopes) {
+      final cursor = await _cursorRow(txn, scope);
+      if (cursor == null || cursor['next_url'] != null)
+        incomplete.add(scope.name);
+    }
+    final rows = await txn.rawQuery(
+      '''SELECT artwork_id,visibility,author_id,author_name,tag_labels,tag_pairs
         FROM bookmark_index WHERE account_id=? AND visibility IN (${List.filled(scopes.length, '?').join(',')})
         ORDER BY position,visibility DESC,artwork_id''',
-        [accountId, ...scopes.map((s) => s.name)],
-      );
-      final filed = await txn.rawQuery(
-        '''SELECT DISTINCT i.artwork_id
+      [accountId, ...scopes.map((s) => s.name)],
+    );
+    final filed = await txn.rawQuery(
+      '''SELECT ${memberships ? 'i.folder_id,' : 'DISTINCT'} i.artwork_id
         FROM bookmark_folder_item i JOIN bookmark_folder f USING(account_id,folder_id)
         WHERE i.account_id=? AND f.rule IS NULL''',
-        [accountId],
-      );
-      return (
-        rows: rows,
-        filed: filed,
-        groups: await customAliases(txn),
-        incomplete: incomplete,
-        views: views,
-        days: days,
-        now: (now ?? DateTime.now()).millisecondsSinceEpoch,
-      );
-    });
-    return compute(_summarizeCollection, data);
+      [accountId],
+    );
+    return (
+      rows: rows,
+      filed: filed,
+      groups: await customAliases(txn),
+      incomplete: incomplete,
+      views: views,
+      days: days,
+      now: (now ?? DateTime.now()).millisecondsSinceEpoch,
+    );
   }
 }
 
-CollectionInsights _summarizeCollection(
-  ({
-    List<Map<String, Object?>> rows,
-    List<Map<String, Object?>> filed,
-    List<List<String>> groups,
-    List<String> incomplete,
-    Map<int, int>? views,
-    int days,
-    int now,
-  })
-  data,
-) {
+typedef _CollectionData = ({
+  List<Map<String, Object?>> rows,
+  List<Map<String, Object?>> filed,
+  List<List<String>> groups,
+  List<String> incomplete,
+  Map<int, int>? views,
+  int days,
+  int now,
+});
+
+CollectionInsights _summarizeCollection(_CollectionData data) {
   final lex = TagLexicon(learnTagLinks(data.rows, data.groups));
   final result = CollectionInsights(
     data.days,
@@ -112,18 +123,7 @@ CollectionInsights _summarizeCollection(
   final names = {
     for (final group in data.groups) lex.resolve(group.first): group.first,
   };
-  final generic = [
-    'R-18',
-    'R-18G',
-    'オリジナル',
-    'original',
-    'イラスト',
-    '漫画',
-    'illustration',
-    '原创',
-    'AI生成',
-    'ai_generated',
-  ].map(lex.resolve).toSet();
+  final generic = _genericSubjects(lex);
   final authors = <int, CollectionRank>{}, tags = <String, CollectionRank>{};
   final cache = <String, String>{};
   final works = <int, Map<String, Object?>>{};
@@ -221,3 +221,16 @@ CollectionInsights _summarizeCollection(
   }
   return result;
 }
+
+Set<String> _genericSubjects(TagLexicon lex) => [
+  'R-18',
+  'R-18G',
+  'オリジナル',
+  'original',
+  'イラスト',
+  '漫画',
+  'illustration',
+  '原创',
+  'AI生成',
+  'ai_generated',
+].map(lex.resolve).toSet();

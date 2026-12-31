@@ -83,6 +83,15 @@ void main() {
     expect(stats.authors.single.ids, hasLength(10000));
     expect(stats.tags.first.ids, hasLength(6000));
     expect(stats.unknown, hasLength(10000));
+    final plan = await store.filingPlan(BookmarkVisibility.public);
+    expect(plan.unfiled, 9998);
+    final night = plan.groups.singleWhere((g) => g.name == '夜景');
+    expect(night.ids.length, 1999);
+    await store.applyFiling(plan, {night: night.ids.toSet()});
+    final created = (await store.folders()).last;
+    expect(await store.folderArtworkIds(created.id), night.ids.toList());
+    await store.restoreFolders((await store.history()).first.id);
+    expect((await store.folders()).map((f) => f.id), ['b', 'a', smart]);
     expect(await store.folderArtworkIds('a'), [100, 2]);
   }, timeout: const Timeout(Duration(minutes: 2)));
 }

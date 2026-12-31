@@ -51,6 +51,26 @@ void main() {
         '$root/pixez-library-test-${DateTime.now().microsecondsSinceEpoch}';
     await databaseFactory.setDatabasesPath(temporaryPath);
   });
+
+  var cacheReady = false;
+  void prepareLibraryImages() {
+    const pathChannel = MethodChannel('plugins.flutter.io/path_provider');
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(pathChannel, (_) async => temporaryPath);
+    addTearDown(() => messenger.setMockMethodCallHandler(pathChannel, null));
+    if (cacheReady) return;
+    final dio = Dio();
+    dio.interceptors.add(
+      InterceptorsWrapper(
+        onRequest: (options, handler) =>
+            handler.reject(DioException(requestOptions: options)),
+      ),
+    );
+    DioCacheManager.initialize(dio);
+    cacheReady = true;
+  }
+
   tearDownAll(() async {
     final path = '$temporaryPath/bookmark_library.db';
     final database = await databaseFactory.openDatabase(path);
@@ -3304,24 +3324,239 @@ void main() {
     },
   );
 
+  test(
+    'filing learns scoped tags, authors and folder names with one undo',
+    () async {
+      final store = BookmarkLibraryStore(4001);
+      Illusts work(int id, int author, List<String> tags) => _artwork(id)
+        ..user.id = author
+        ..user.name = '绘师$author'
+        ..tags = tags.map((t) => Tags(name: t)).toList();
+      await store.savePage(
+        visibility: BookmarkVisibility.public,
+        requestedUrl: null,
+        nextUrl: null,
+        artworks: [
+          work(1, 10, ['GBC', '原创']),
+          work(2, 10, ['ガルクラ']),
+          work(3, 11, ['Girls Band Cry', '夜空', '星空', '原创']),
+          work(4, 10, ['星空', '原创']),
+          work(5, 12, ['夜空', '海边', '原创']),
+          work(6, 13, ['原创']),
+        ],
+      );
+      await store.savePage(
+        visibility: BookmarkVisibility.private,
+        requestedUrl: null,
+        nextUrl: 'more',
+        artworks: [
+          work(3, 11, ['GBC', '星空']),
+          work(7, 10, ['GBC', '星空']),
+        ],
+      );
+      await store.savePage(
+        visibility: BookmarkVisibility.public,
+        requestedUrl: null,
+        nextUrl: 'staging',
+        refresh: true,
+        artworks: [
+          work(8, 10, ['GBC']),
+        ],
+      );
+      await store.saveAliases([
+        ['星空', '夜空'],
+      ]);
+      final music = await store.createFolder('音乐');
+      final sea = await store.createFolder('海边');
+      final smart = await store.createFolder('自动', rule: TagQuery.parse('星空'));
+      await store.addToFolder(music, [1, 2]);
+      expect(await store.folderArtworkIds(smart), contains(3));
+      final before = await store.history();
+      final plan = await store.filingPlan(BookmarkVisibility.public);
+      expect(plan.unfiled, 4);
+      expect(plan.incomplete, isFalse);
+      expect(plan.groups, hasLength(3));
+      final known = plan.groups.singleWhere((g) => g.folderId == music);
+      expect(known.ids, unorderedEquals([3, 4]));
+      expect(known.reason(3), contains('标签'));
+      expect(known.reason(4), contains('画师'));
+      final beach = plan.groups.singleWhere((g) => g.folderId == sea);
+      expect(beach.ids, [5]);
+      final stars = plan.groups.singleWhere((g) => g.create);
+      expect(stars.name, '星空');
+      expect(plan.search('夜空'), [stars]);
+      expect(stars.ids, [3, 4, 5]);
+      final all = await store.filingPlan(null);
+      expect(all.unfiled, 5);
+      expect(all.incomplete, isTrue);
+      expect(
+        all.groups.singleWhere((g) => g.name == '星空').ids,
+        unorderedEquals([3, 4, 5, 7]),
+      );
+      expect(
+        (await store.filingPlan(BookmarkVisibility.private)).groups,
+        isEmpty,
+      );
+      expect(
+        (await BookmarkLibraryStore(4002).filingPlan(null)).groups,
+        isEmpty,
+      );
+      expect(await store.history(), before);
+      await expectLater(
+        BookmarkLibraryStore(4002).applyFiling(plan, {
+          known: {3},
+        }),
+        throwsArgumentError,
+      );
+      await expectLater(
+        store.applyFiling(plan, {
+          known: {5},
+        }),
+        throwsArgumentError,
+      );
+      await store.applyFiling(plan, {
+        known: {3},
+        stars: {3, 4},
+      });
+      expect(await store.folderArtworkIds(music), [1, 2, 3]);
+      expect(await store.folderArtworkIds((await store.folders()).last.id), [
+        3,
+        4,
+      ]);
+      expect(await store.folderArtworkIds(sea), isEmpty);
+      expect(await store.folderArtworkIds(smart), contains(3));
+      final history = await store.history();
+      expect(history.length, before.length + 1);
+      await store.restoreFolders(history.first.id);
+      expect(await store.folderArtworkIds(music), [1, 2]);
+      expect((await store.folders()).map((f) => f.id), [music, sea, smart]);
+    },
+  );
+
+  test(
+    'filing rejects stale selections atomically before creating folders',
+    () async {
+      final store = BookmarkLibraryStore(4003);
+      await store.savePage(
+        visibility: BookmarkVisibility.public,
+        requestedUrl: null,
+        nextUrl: null,
+        artworks: [
+          for (int i = 1; i <= 3; i++)
+            _artwork(i)..tags = [Tags(name: '雪景'), Tags(name: '小镇')],
+        ],
+      );
+      final folder = await store.createFolder('雪景');
+      final plan = await store.filingPlan(null);
+      final fresh = plan.groups.singleWhere((g) => g.create);
+      final known = plan.groups.singleWhere((g) => !g.create);
+      await store.renameFolder(folder, '冬日');
+      await expectLater(
+        store.applyFiling(plan, {
+          fresh: {2},
+          known: {1},
+        }),
+        throwsStateError,
+      );
+      await store.addToFolder(folder, [2]);
+      final before = await store.history();
+      await expectLater(
+        store.applyFiling(plan, {
+          fresh: {1, 2},
+        }),
+        throwsStateError,
+      );
+      expect(await store.history(), before);
+      expect(await store.folderArtworkIds(folder), [2]);
+      expect(await store.folders(), hasLength(1));
+      await store.createFolder('小镇');
+      await expectLater(
+        store.applyFiling(plan, {
+          fresh: {3},
+        }),
+        throwsStateError,
+      );
+      expect(await store.folders(), hasLength(2));
+    },
+  );
+
+  testWidgets('filing preview can be edited and cancelled before committing', (
+    tester,
+  ) async {
+    const scope = BookmarkVisibility.public;
+    final store = BookmarkLibraryStore(4004);
+    prepareLibraryImages();
+    await tester.binding.setSurfaceSize(const pixez_ui.Size(320, 640));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    Future<void> animate() async {
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 500));
+    }
+
+    await tester.runAsync(() async {
+      const url = 'https://example.com/collection-test.png';
+      await store.savePage(
+        visibility: scope,
+        requestedUrl: null,
+        nextUrl: null,
+        artworks: [
+          for (final id in [701, 702, 703])
+            _artwork(id)
+              ..tags = [Tags(name: '山谷')]
+              ..imageUrls = ImageUrls(squareMedium: url, medium: url, large: url),
+        ],
+      );
+      await tester.pumpWidget(_navigationApp(
+        const BookmarkLibraryPage(accountId: 4004, visibility: scope),
+      ));
+      await _waitFor(tester, find.byType(IllustCard));
+      await tester.pump(const Duration(milliseconds: 500));
+      await tester.tap(find.byTooltip('更多').first);
+      await animate();
+      await tester.tap(find.text('智能辅助整理'));
+      await _waitFor(tester, find.text('建议新建普通夹'));
+      await animate();
+      expect(find.text('已选 0 件 · 0 条归类'), findsOneWidget);
+      await tester.tap(find.byType(pixez_ui.Checkbox).first);
+      await animate();
+      await tester.tap(find.text('山谷'));
+      await animate();
+      await _waitFor(tester, find.text('ID 701'));
+      await tester.tap(find.text('ID 701'));
+      await animate();
+      await tester.tap(find.text('完成选择'));
+      await animate();
+      expect(find.text('已选 2 件 · 2 条归类'), findsOneWidget);
+      await tester.tap(find.text('预览归类'));
+      await animate();
+      expect(find.text('新建 · 山谷'), findsOneWidget);
+      await tester.binding.handlePopRoute();
+      await animate();
+      expect(find.text('已选 2 件 · 2 条归类'), findsOneWidget);
+      await tester.tap(find.text('预览归类'));
+      await animate();
+      await tester.tap(find.text('应用归类'));
+      await animate();
+      await tester.tap(find.text('取消'));
+      await animate();
+      expect(await store.folders(), isEmpty);
+      await tester.tap(find.text('应用归类'));
+      await animate();
+      await tester.tap(find.text('确认整理'));
+      await _waitFor(tester, find.text('查看历史'));
+      final folder = (await store.folders()).single;
+      expect(await store.folderArtworkIds(folder.id), [702, 703]);
+      await tester.pump(const Duration(seconds: 6));
+      await animate();
+    });
+  });
+
   testWidgets('PixEz library supports range shuffle, search and folders', (
     tester,
   ) async {
     const scope = BookmarkVisibility.public;
     final store = BookmarkLibraryStore(126);
-    const pathChannel = MethodChannel('plugins.flutter.io/path_provider');
-    final messenger =
-        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
-    messenger.setMockMethodCallHandler(pathChannel, (_) async => temporaryPath);
-    addTearDown(() => messenger.setMockMethodCallHandler(pathChannel, null));
-    final dio = Dio();
-    dio.interceptors.add(
-      InterceptorsWrapper(
-        onRequest: (options, handler) =>
-            handler.reject(DioException(requestOptions: options)),
-      ),
-    );
-    DioCacheManager.initialize(dio);
+    prepareLibraryImages();
     await tester.binding.setSurfaceSize(const pixez_ui.Size(393, 800));
     addTearDown(() => tester.binding.setSurfaceSize(null));
     await tester.runAsync(() async {
@@ -3514,6 +3749,8 @@ void main() {
     await tester.pump(const Duration(milliseconds: 500));
     const channel = MethodChannel('com.perol.dev/saf');
     String? exported;
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
     messenger.setMockMethodCallHandler(channel, (call) async {
       if (call.method == 'createFile') return 'content://test/backup';
       if (call.method == 'writeUri')

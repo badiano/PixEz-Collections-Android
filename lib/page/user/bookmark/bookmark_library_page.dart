@@ -38,9 +38,11 @@ part 'backup_dialog.dart';
 part 'tag_matching.dart';
 part 'rediscovery_controls.dart';
 part 'collection_insights_page.dart';
+part 'assisted_filing_page.dart';
 
 enum _LibraryAction {
   insights,
+  filing,
   duplicates,
   sync,
   completeIndex,
@@ -1737,6 +1739,8 @@ class _BookmarkLibraryPageState extends State<BookmarkLibraryPage> {
                   switch (action) {
                     case _LibraryAction.insights:
                       unawaited(_openInsights());
+                    case _LibraryAction.filing:
+                      unawaited(_openFiling());
                     case _LibraryAction.duplicates:
                       unawaited(_duplicates());
                     case _LibraryAction.sync:
@@ -1759,6 +1763,11 @@ class _BookmarkLibraryPageState extends State<BookmarkLibraryPage> {
                   const PopupMenuItem(
                     value: _LibraryAction.insights,
                     child: Text('收藏统计与兴趣分析'),
+                  ),
+                  PopupMenuItem(
+                    value: _LibraryAction.filing,
+                    enabled: !_indexing && !_syncing,
+                    child: const Text('智能辅助整理'),
                   ),
                   PopupMenuItem(
                     value: _LibraryAction.sync,

@@ -12,6 +12,14 @@
 
 从 v13 起，应用启动和回到前台时会自动检查公开发行版，成功检查后 6 小时内不重复提醒。也可以在「更多 → 收藏版更新」随时检查，包括曾跳过的版本。点「下载更新」后可查看进度或取消。首次更新时请按系统提示允许此来源安装应用，并在安装界面确认。更新检查不会上传收藏内容、浏览记录或 Pixiv 凭据。
 
+## v40 开发版 · 智能辅助整理
+
+- 打开「收藏整理 → 更多 → 智能辅助整理」，也可以从收藏统计里的「收藏夹覆盖率 → 辅助整理」进入。默认沿用当前范围，选「全部」才会合并公开和私密收藏。按作品 ID 去重，只建议整理尚未加入任何普通夹的作品。仅加入智能夹的作品也会参与。
+- 「推荐加入已有夹」参考夹名、所选范围内夹中常见的标签和画师。标签与夹名匹配时，空夹也可以收到建议。其余建议至少需要两件同标签或同画师的夹内作品，并参考它们在夹内和所选收藏中的占比。点进分组可看每件作品的理由。标签会合并可识别的别名和译名，并跳过部分通用标签。
+- 至少 3 件未分类作品共有同一题材标签，且没有同名或同义夹时，会建议按标签新建普通夹。建议在本机根据已有索引计算，未补齐的索引和缺失的作品信息会影响结果。查看缩略图时可能需要联网。
+- 默认不勾选。勾选左侧方框可整组选择，点开分组可逐件调整。允许同一件作品加入多个夹。点「预览归类」核对作品数、归类条数和新建夹，再点「应用归类 → 确认整理」一次写入。若选中作品已被归类、移出范围或目标夹被删除或改名，整批取消并提示刷新。
+- 只新增普通夹和归类，不取消 Pixiv 收藏，也不改智能夹规则。「更多 → 收藏夹历史 → 智能辅助整理前」可恢复到本次操作前的整体状态，包含撤销本批新建的夹。历史保留最近 10 次操作，恢复时也会回退此后对其他收藏夹的修改。
+
 ## v39 开发版 · 收藏统计与兴趣分析
 
 - 从「收藏整理 → 更多 → 收藏统计与兴趣分析」进入。默认沿用当前公开或私密范围，切换到「全部」可合并查看，相同作品只计一次。统计基于当前账号的本机索引，索引不全时可先在对应范围补齐旧收藏。
@@ -194,8 +202,8 @@ v15 将智能收藏夹的标签别名用于作品、小说的标签搜索、收�
 
 1. 使用 `mise.toml` 指定的 Flutter 3.50.4（Dart 3.14.4），准备 Android SDK 37、NDK 28.2.13676358、Android CMake 3.22.1。按 `plugins/rhttp/rhttp/rust/rust-toolchain.toml` 安装 Rust（`rustup toolchain install 1.98.1 --profile minimal --target aarch64-linux-android`）。Windows 下运行完整测试还需要 Visual Studio 的 C++ 生成工具和 Windows SDK。仅构建 Android ARM64 时可在 PowerShell 设置 `$env:RUSTUP_TOOLCHAIN = "1.98.1"`，避免自动安装其他平台的 Rust 目标。收藏版需要在本机 Gradle 用户配置里设置 `pixezLibraryBuild=true`，也可仅在当前会话执行 `$env:GRADLE_OPTS += " -Dorg.gradle.project.pixezLibraryBuild=true"`。
 2. 锁文件使用 `https://pub.flutter-io.cn`，请确认 `PUB_HOSTED_URL` 与之匹配。如果 Windows 未开启开发者模式且只构建 Android，可先在当前 PowerShell 会话中执行 `$env:FLUTTER_WINDOWS = $env:FLUTTER_LINUX = "false"`，避免创建桌面插件符号链接。在根目录执行 `flutter pub get --no-example --enforce-lockfile`。进入 `plugins/rhttp/rhttp` 执行 `flutter pub get --no-example` 和 `dart run build_runner build`，再回到根目录运行 `dart run build_runner build`。
-3. 运行 `flutter test --no-pub`，再执行 `flutter build apk --release --no-pub --target-platform android-arm64 --split-per-abi --dart-define=COLLECTIONS_VERSION=39`。收藏版沿用首次安装时的签名。换机后，Gradle 自动生成的调试密钥无法覆盖旧版。请在仓库外保管原签名材料，对 APK 副本重新签名，用 `apksigner verify --print-certs` 对照已发布版本核验证书，并确认包名为 `com.perol.pixez.library.debug`。不要卸载旧版来解决签名冲突。
-4. 后续发布同步递增 Gradle 中的收藏版版本号、版本名和上述版本参数。核对应用 ID、版本号和签名证书后再上传到 GitHub Releases。使用 `v13` 这样的整数标签，先执行 `dart tool/create_collection_manifest.dart 39 PixEz-Collections-v39-arm64.apk notes.md`（第三个参数为发布说明文件），同时上传 APK 和生成的 `collections.json` 并设为最新正式版。发布后用 `dart tool/verify_collection_release.dart 39` 从公开地址下载，验证版本与 SHA-256。请勿上传密钥或包含本机登录信息的文件。
+3. 运行 `flutter test --no-pub`，再执行 `flutter build apk --release --no-pub --target-platform android-arm64 --split-per-abi --dart-define=COLLECTIONS_VERSION=40`。收藏版沿用首次安装时的签名。换机后，Gradle 自动生成的调试密钥无法覆盖旧版。请在仓库外保管原签名材料，对 APK 副本重新签名，用 `apksigner verify --print-certs` 对照已发布版本核验证书，并确认包名为 `com.perol.pixez.library.debug`。不要卸载旧版来解决签名冲突。
+4. 后续发布同步递增 Gradle 中的收藏版版本号、版本名和上述版本参数。核对应用 ID、版本号和签名证书后再上传到 GitHub Releases。使用 `v13` 这样的整数标签，先执行 `dart tool/create_collection_manifest.dart 40 PixEz-Collections-v40-arm64.apk notes.md`（第三个参数为发布说明文件），同时上传 APK 和生成的 `collections.json` 并设为最新正式版。发布后用 `dart tool/verify_collection_release.dart 40` 从公开地址下载，验证版本与 SHA-256。请勿上传密钥或包含本机登录信息的文件。
 
 ---
 

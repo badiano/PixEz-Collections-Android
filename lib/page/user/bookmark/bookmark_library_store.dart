@@ -16,6 +16,7 @@ import 'package:sqflite/sqflite.dart';
 part 'library_backup.dart';
 part 'rediscovery.dart';
 part 'collection_insights.dart';
+part 'assisted_filing.dart';
 
 enum BookmarkVisibility { public, private }
 
@@ -1055,20 +1056,30 @@ class BookmarkLibraryStore {
     if (rule != null && rule.terms.isEmpty) throw ArgumentError('Empty rule');
     final trimmed = name.trim();
     if (trimmed.isEmpty) throw ArgumentError.value(name, 'name');
+    late String id;
+    await _edit('新建收藏夹', (db) async {
+      id = await _insertFolder(db, trimmed, rule: rule);
+    });
+    return id;
+  }
+
+  Future<String> _insertFolder(
+    Transaction db,
+    String name, {
+    TagQuery? rule,
+  }) async {
     final id = List.generate(
       16,
       (_) => _random.nextInt(256).toRadixString(16).padLeft(2, '0'),
     ).join();
-    await _edit('新建收藏夹', (db) async {
-      await db.rawInsert(
-        '''
+    await db.rawInsert(
+      '''
       INSERT INTO bookmark_folder (account_id, folder_id, name, rule, position)
       SELECT ?, ?, ?, ?, COALESCE(MAX(position) + 1, 0)
       FROM bookmark_folder WHERE account_id = ?
     ''',
-        [accountId, id, trimmed, rule?.display, accountId],
-      );
-    });
+      [accountId, id, name, rule?.display, accountId],
+    );
     return id;
   }
 

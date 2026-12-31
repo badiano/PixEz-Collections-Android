@@ -169,7 +169,32 @@ class _CollectionInsightsPageState extends State<CollectionInsightsPage> {
             children: [
               _overview(stats),
               if (stats.ids.isNotEmpty) ...[
-                _section('收藏夹覆盖率'),
+                Row(
+                  children: [
+                    Expanded(child: _section('收藏夹覆盖率')),
+                    if (stats.unfiled.isNotEmpty)
+                      TextButton.icon(
+                        icon: const Icon(Icons.auto_awesome_outlined, size: 18),
+                        label: const Text('辅助整理'),
+                        onPressed: () async {
+                          final count = await Navigator.of(context).push<int>(
+                            MaterialPageRoute(
+                              builder: (_) =>
+                                  _FilingPage(widget.library, visibility),
+                            ),
+                          );
+                          if (!mounted || count == null) return;
+                          reload();
+                          if (context.mounted)
+                            ScaffoldMessenger.of(context).showSnackBar(
+                              SnackBar(
+                                content: Text('已整理 $count 件作品，可从收藏夹历史恢复'),
+                              ),
+                            );
+                        },
+                      ),
+                  ],
+                ),
                 _meter('已加入普通夹', 'filed', stats.filed, stats.ids.length),
                 _meter('未分类', 'unfiled', stats.unfiled, stats.ids.length),
                 _note('每件作品只计一次。仅加入智能夹的作品仍归入未分类。'),
